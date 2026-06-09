@@ -9,12 +9,22 @@ from agentic_rag.config import settings
 
 
 class LLMClient:
+    """Unified LLM client that abstracts OpenAI, Anthropic, and Ollama providers.
+
+    Handles message formatting, tool calling, and provider-specific quirks.
+    """
+
     def __init__(self):
         self.provider = settings.llm_provider
         self.model = settings.ollama_model if self.provider == "ollama" else settings.llm_model
         self._client = self._build_client()
 
     def _build_client(self):
+        """Return the provider-specific API client instance.
+
+        Returns:
+            OpenAI | AsyncAnthropic: Provider client
+        """
         if self.provider == "openai":
             return OpenAI(api_key=settings.openai_api_key)
         if self.provider == "anthropic":
@@ -31,6 +41,17 @@ class LLMClient:
         temperature: float = 0.3,
         max_tokens: int = 4096,
     ) -> dict:
+        """Send a chat completion request and return the assistant response.
+
+        Args:
+            messages: Chat messages in OpenAI format.
+            tools: Tool definitions for function calling.
+            temperature: Sampling temperature.
+            max_tokens: Maximum tokens in the response.
+
+        Returns:
+            dict with ``role``, ``content``, and optionally ``tool_calls``.
+        """
         kwargs: dict[str, Any] = dict(
             model=self.model,
             messages=messages,
@@ -59,6 +80,17 @@ class LLMClient:
         return result
 
     async def _generate_anthropic(self, **kwargs) -> dict:
+        """Anthropic-specific generation path.
+
+        Anthropic uses a separate system prompt and has no native function
+        calling support in this implementation.
+
+        Args:
+            **kwargs: Keyword arguments including model, messages, max_tokens, tools.
+
+        Returns:
+            dict with ``role`` and ``content``.
+        """
         messages = kwargs.pop("messages")
         tools = kwargs.pop("tools", None)
         system = ""
@@ -80,12 +112,19 @@ class LLMClient:
 
 
 class EmbeddingClient:
+    """Produces vector embeddings via OpenAI, Ollama, or a local sentence-transformers model."""
+
     def __init__(self):
         self.provider = settings.embedding_provider
         self.model = settings.embedding_model
         self._client = self._build_client()
 
     def _build_client(self):
+        """Return the provider-specific embedding client.
+
+        Returns:
+            OpenAI | None: The API client, or None for local embedding.
+        """
         if self.provider in ("openai", "ollama"):
             base = (
                 f"{settings.ollama_base_url}/v1"
@@ -99,6 +138,14 @@ class EmbeddingClient:
         raise ValueError(f"Unsupported embedding provider: {self.provider}")
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
+        """Embed a list of text strings into float vectors.
+
+        Args:
+            texts: List of text strings to embed.
+
+        Returns:
+            list of float vectors, one per input text.
+        """
         if self.provider == "local":
             return await self._embed_local(texts)
         resp = await self._client.embeddings.create(model=self.model, input=texts)
@@ -107,11 +154,27 @@ class EmbeddingClient:
     @staticmethod
     @cache
     def _get_local_model(model_name: str):
+        """Load and cache a sentence-transformers model.
+
+        Args:
+            model_name: HuggingFace model name.
+
+        Returns:
+            SentenceTransformer: The loaded model.
+        """
         from sentence_transformers import SentenceTransformer
 
         return SentenceTransformer(model_name)
 
     async def _embed_local(self, texts: list[str]) -> list[list[float]]:
+        """Embed texts using a cached local sentence-transformers model.
+
+        Args:
+            texts: List of text strings to embed.
+
+        Returns:
+            list of float vectors.
+        """
         model = self._get_local_model(self.model)
         embeddings = model.encode(texts, show_progress_bar=False)
         return embeddings.tolist()

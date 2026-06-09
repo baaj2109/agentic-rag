@@ -10,6 +10,12 @@ from agentic_rag.models.schemas import Chunk, Query
 
 
 class VectorStore:
+    """ChromaDB-based vector store for document chunk storage and semantic search.
+
+    Supports both local ``PersistentClient`` (single-machine) and
+    ``HttpClient`` (centralised ChromaDB server for multi-machine setups).
+    """
+
     def __init__(self, collection_name: str = "documents"):
         if settings.vector_store_type == "http":
             self.client = chromadb.HttpClient(
@@ -28,6 +34,12 @@ class VectorStore:
     MAX_BATCH_SIZE = 4161
 
     def add_chunks(self, chunks: list[Chunk], embeddings: list[list[float]] | None = None):
+        """Insert chunks into the vector store in batches.
+
+        Args:
+            chunks: Chunks to insert.
+            embeddings: Pre-computed embeddings. If None, Chroma will compute them.
+        """
         ids = [c.id or str(uuid.uuid4()) for c in chunks]
         documents = [c.content for c in chunks]
         metadatas = [c.metadata or None for c in chunks]
@@ -42,6 +54,15 @@ class VectorStore:
             )
 
     def search(self, query: Query, embeddings: list[list[float]] | None = None) -> list[Chunk]:
+        """Search the vector store for chunks similar to the query.
+
+        Args:
+            query: Search parameters including text, top_k, and optional filters.
+            embeddings: Pre-computed query embedding. If None, Chroma embeds the query text.
+
+        Returns:
+            list of Chunk objects ordered by relevance.
+        """
         kwargs = {
             "n_results": query.top_k,
             "include": ["documents", "metadatas", "distances"],
@@ -69,6 +90,7 @@ class VectorStore:
         return chunks
 
     def delete_collection(self):
+        """Drop the current collection and re-create it empty."""
         try:
             self.client.delete_collection(self.collection.name)
         except Exception:
@@ -79,4 +101,9 @@ class VectorStore:
         )
 
     def count(self) -> int:
+        """Return the total number of chunks in the collection.
+
+        Returns:
+            int: Chunk count.
+        """
         return self.collection.count()

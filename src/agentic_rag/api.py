@@ -19,11 +19,13 @@ from agentic_rag.storage.vector_store import VectorStore
 
 
 class QueryRequest(BaseModel):
+    """POST /query request body."""
     question: str
     thread_id: str | None = None
 
 
 class QueryResponse(BaseModel):
+    """POST /query response body."""
     answer: str
     steps: list[dict]
     sources: list[str]
@@ -31,17 +33,20 @@ class QueryResponse(BaseModel):
 
 
 class IndexRequest(BaseModel):
+    """POST /index request body."""
     source: str
     chunk_size: int = 512
     chunk_overlap: int = 64
 
 
 class IndexResponse(BaseModel):
+    """POST /index response body."""
     chunks_count: int
     source: str
 
 
 class StatsResponse(BaseModel):
+    """GET /stats response body."""
     total_chunks: int
     provider: str
     model: str
@@ -49,6 +54,11 @@ class StatsResponse(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Application lifespan: initialise shared graph, store, and embeddings.
+
+    Args:
+        app: The FastAPI application instance.
+    """
     app.state.graph = AgentGraph()
     app.state.store = VectorStore()
     app.state.embeddings = EmbeddingClient()
@@ -66,11 +76,21 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
+    """Health-check endpoint.
+
+    Returns:
+        dict: ``{"status": "ok"}``.
+    """
     return {"status": "ok"}
 
 
 @app.get("/stats", response_model=StatsResponse)
 async def stats():
+    """Return vector-store statistics and active model info.
+
+    Returns:
+        StatsResponse: Chunk count, LLM provider, and model name.
+    """
     store: VectorStore = app.state.store
     total = store.count()
     return StatsResponse(
@@ -82,6 +102,14 @@ async def stats():
 
 @app.post("/query", response_model=QueryResponse)
 async def query(req: QueryRequest):
+    """Run an agentic RAG query and return the answer with trace data.
+
+    Args:
+        req: Query request containing the question and optional thread ID.
+
+    Returns:
+        QueryResponse: Answer, trace steps, sources, and completion status.
+    """
     graph: AgentGraph = app.state.graph
     thread = req.thread_id or str(uuid.uuid4())
     try:
@@ -104,6 +132,14 @@ async def query(req: QueryRequest):
 
 @app.post("/index", response_model=IndexResponse)
 async def index(req: IndexRequest):
+    """Load, chunk, embed, and index a document source.
+
+    Args:
+        req: Index request with source path, chunk_size, and overlap.
+
+    Returns:
+        IndexResponse: Number of chunks indexed and the source identifier.
+    """
     store: VectorStore = app.state.store
     embeddings: EmbeddingClient = app.state.embeddings
 
@@ -124,6 +160,16 @@ async def index(req: IndexRequest):
 
 @app.post("/index/file", response_model=IndexResponse)
 async def index_file(file: UploadFile, chunk_size: int = 512, chunk_overlap: int = 64):
+    """Upload and index a single file.
+
+    Args:
+        file: The uploaded file.
+        chunk_size: Target chunk size in characters.
+        chunk_overlap: Overlap between consecutive chunks.
+
+    Returns:
+        IndexResponse: Number of chunks indexed and the original filename.
+    """
     store: VectorStore = app.state.store
     embeddings: EmbeddingClient = app.state.embeddings
 
@@ -147,12 +193,18 @@ async def index_file(file: UploadFile, chunk_size: int = 512, chunk_overlap: int
 
 @app.delete("/reset")
 async def reset():
+    """Delete all indexed documents and reset the collection.
+
+    Returns:
+        dict: ``{"status": "reset"}``.
+    """
     store: VectorStore = app.state.store
     store.delete_collection()
     return {"status": "reset"}
 
 
 def run():
+    """Launch the uvicorn dev server."""
     uvicorn.run(
         "agentic_rag.api:app",
         host=settings.api_host,
