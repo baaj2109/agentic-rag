@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     file_search_path: str = "/Users/kehwaweng/Documents/ragflow"
     file_search_glob: str = "**/*"
 
+    dspy_enabled: bool = False
+
     api_host: str = "0.0.0.0"
     api_port: int = 8000
 
