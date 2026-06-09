@@ -32,3 +32,4 @@ class AgentState(BaseModel):
     answer: str = ""
     finished: bool = False
     max_steps: int = 10
+    allow_web_search: bool = True

@@ -29,7 +29,8 @@ class Settings(BaseSettings):
     checkpoint_type: str = "memory"
     postgres_uri: str = ""
 
-    file_search_path: str = "."
+    #file_search_path: str = "."
+    file_search_path: str = "/Users/kehwaweng/Documents/ragflow"
     file_search_glob: str = "**/*"
 
     api_host: str = "0.0.0.0"

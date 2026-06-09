@@ -20,6 +20,7 @@ class ToolRegistry:
             "file_search": self.file_search,
             "calculator": self.calculator,
             "web_search": self.web_search,
+            "list_files": self.list_files,
         }
 
     def get_definitions(self) -> list[dict]:
@@ -28,7 +29,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "retrieve",
-                    "description": "Search the knowledge base by semantic meaning. Best for natural language questions about concepts.",
+                    "description": "Search indexed documents (PDFs, markdown, text) by semantic meaning. Use for questions about concepts, summaries, or explanations found in documentation. NOT suitable for finding code structure, route definitions, class/function signatures, or API endpoints — use file_search instead.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -45,17 +46,17 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "file_search",
-                    "description": "Search file contents using ripgrep keyword matching. Best for finding exact terms, function names, article numbers, or specific phrases.",
+                    "description": "Search source code and file contents using ripgrep. Best for finding code patterns: route/endpoint definitions (@app.route, @router, @manager.route), function/class definitions, import statements, specific variable names, or any exact text pattern. Supports regex. Use this for questions about APIs, code structure, or implementation details.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "pattern": {
                                 "type": "string",
-                                "description": "Search pattern (regex supported, e.g. '契約解除' or '第\\d+條')",
+                                "description": "Search pattern (regex supported, e.g. '@manager\\.route', 'def get_', 'class \\w+')",
                             },
                             "glob": {
                                 "type": "string",
-                                "description": "File glob pattern, e.g. '*.md', '*.txt', '*.py' (default: all files)",
+                                "description": "File glob pattern, e.g. '*.py', '*.md', '*.txt' (default: all files)",
                             },
                         },
                         "required": ["pattern"],
@@ -76,6 +77,23 @@ class ToolRegistry:
                             }
                         },
                         "required": ["expression"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_files",
+                    "description": "List all files in a specific directory. Use this when asked for file lists.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "directory": {
+                                "type": "string",
+                                "description": "The directory path to list",
+                            }
+                        },
+                        "required": ["directory"],
                     },
                 },
             },
@@ -136,38 +154,104 @@ class ToolRegistry:
         if not chunks:
             chunks = self.store.search(Query(text=query, top_k=3))
         if not chunks:
-            return "No relevant documents found in the knowledge base."
+            return "[KNOWLEDGE BASE] No relevant documents found."
         result = []
         for i, c in enumerate(chunks):
             src = c.metadata.get("source", "unknown")
             result.append(f"[{i + 1}] (source: {src})\n{c.content[:1500]}")
-        return "\n\n---\n\n".join(result)
+        return f"[KNOWLEDGE BASE] Retrieved {len(chunks)} relevant chunks from the knowledge base:\n\n" + "\n\n---\n\n".join(result)
 
     async def file_search(self, pattern: str, glob: str | None = None) -> str:
+        import re
         search_path = Path(settings.file_search_path)
         if not search_path.exists():
             return f"Search path '{search_path}' does not exist."
 
-        cmd = ["rg", "--color", "never", "--line-number", "--context", "2", pattern]
-        if glob:
-            cmd.extend(["--glob", glob])
-        cmd.append(str(search_path))
+        def _rg_args(extra: list[str] | None = None) -> list[str]:
+            cmd = [
+                "rg", "--color", "never", "--no-ignore",
+                "--glob", "!**/node_modules/**",
+                "--glob", "!**/__pycache__/**",
+                "--glob", "!**/.*/**",
+            ]
+            if extra:
+                cmd.extend(extra)
+            if glob:
+                cmd.extend(["--glob", glob])
+            cmd.append(str(search_path))
+            return cmd
 
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            count_result = subprocess.run(
+                _rg_args(["--count-matches", pattern]),
+                capture_output=True, text=True, timeout=30,
+            )
         except subprocess.TimeoutExpired:
             return "Search timed out after 30 seconds."
         except FileNotFoundError:
             return "ripgrep (rg) is not installed. Install it with: brew install ripgrep"
 
-        if result.returncode == 1 and not result.stdout:
-            return f"No matches found for pattern: {pattern}"
+        if count_result.returncode == 1 and not count_result.stdout:
+            return f"[FILE SEARCH] No matches found for pattern: {pattern} in {search_path}"
 
-        output = result.stdout
-        if len(output) > 6000:
-            output = output[:6000] + "\n\n... (results truncated)"
+        file_counts = []
+        for line in count_result.stdout.strip().split("\n"):
+            if ":" in line:
+                fname, count = line.rsplit(":", 1)
+                file_counts.append((fname.strip(), count.strip()))
 
-        return output
+        summary_lines = [f"  {f} ({c} matches)" for f, c in file_counts]
+        summary = f"[FILE SEARCH] Found matches for '{pattern}' across {len(file_counts)} files:\n" + "\n".join(summary_lines)
+
+        try:
+            detail_result = subprocess.run(
+                _rg_args(["--line-number", "--context", "2", pattern]),
+                capture_output=True, text=True, timeout=30,
+            )
+            output = detail_result.stdout
+        except subprocess.TimeoutExpired:
+            return summary + "\n\n(detail timed out, use --glob to search a specific file)"
+
+        COMPACT_LIMIT = 16000
+        if len(output) > COMPACT_LIMIT:
+            compact_result = subprocess.run(
+                _rg_args(["--line-number", pattern]),
+                capture_output=True, text=True, timeout=30,
+            )
+            compact = compact_result.stdout if compact_result.returncode == 0 else output[:COMPACT_LIMIT]
+
+            lines = compact.strip().split("\n")
+            per_file: dict[str, list[str]] = {}
+            for line in lines:
+                if ":" in line:
+                    fname, rest = line.split(":", 1)
+                    per_file.setdefault(fname, []).append(rest.strip())
+
+            blocks = []
+            total = 0
+            for fname, matches in per_file.items():
+                short = fname.replace(str(search_path), "")
+                routes = []
+                for m in matches:
+                    line_no, rest = m.split(":", 1) if ":" in m else ("", m)
+                    rest = rest.strip()
+                    if "@manager.route" in rest or "@app.route" in rest or "@router" in rest:
+                        m = re.search(r'\(\s*["\']([^"\']+)["\'].*methods=\[([^\]]+)\]', rest)
+                        path = m.group(1) if m else ""
+                        method = m.group(2).strip('"').strip("'") if m else ""
+                        routes.append(f"  {method:7s} {path}")
+                total += len(routes)
+                if routes:
+                    blocks.append(f"  {short} ({len(routes)} routes):\n" + "\n".join(routes))
+            compact_output = "\n\n".join(blocks)
+            compact_output = f"\n\nAPI Routes Summary (total: {total} routes):\n" + "=" * 40 + "\n\n" + compact_output
+
+            if len(compact_output) > COMPACT_LIMIT:
+                compact_output = compact_output[:COMPACT_LIMIT] + "\n\n... (results truncated)"
+
+            return summary + compact_output
+
+        return summary + "\n\n" + output
 
     @staticmethod
     async def calculator(expression: str) -> str:
@@ -179,6 +263,15 @@ class ToolRegistry:
         }
         result = eval(safe, {"__builtins__": {}}, allowed)
         return str(result)
+
+    @staticmethod
+    async def list_files(directory: str) -> str:
+        path = Path(directory)
+        if not path.exists() or not path.is_dir():
+            return f"Error: Directory '{directory}' does not exist or is not a directory."
+        
+        files = [f.name for f in path.iterdir()]
+        return "\n".join(files) if files else "Directory is empty."
 
     @staticmethod
     async def web_search(query: str) -> str:

@@ -21,12 +21,12 @@ console = Console()
 
 
 @app.command()
-def query(question: str, thread_id: str = "default"):
+def query(question: str, thread_id: str = "default", no_web_search: bool = typer.Option(False, "--no-web-search")):
     """Ask a question to the agent."""
     async def _run():
         graph = AgentGraph()
         with console.status("[bold green]Thinking..."):
-            result = await graph.query(question, thread_id=thread_id)
+            result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search)
         console.print(Panel(Markdown(result.answer), title="Answer"))
         if result.messages:
             console.print("\n[dim]ReAct trace:[/dim]")

@@ -11,32 +11,39 @@ from agentic_rag.llm.client import LLMClient
 from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
 
-SYSTEM_PROMPT = """You are an intelligent research agent with access to a knowledge base, file search, and tools.
+SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools.
+
+## MRKL Reasoning Framework
+
+1. **Explore & Analyze**: 
+   - Before searching, always use `list_files` to understand the directory structure if you don't know where the target files are.
+   - Is it a math problem? Use `calculator`.
+   - Is it looking for specific file contents, code, or exact terms? Use `file_search`.
+   - Is it a conceptual or natural language question? Use `retrieve`.
+   - Are local tools insufficient? Use `web_search`.
+
+2. **Execute and Observe**: Use tools sequentially. Observe tool output to decide the next action.
+
+3. **Synthesize**: When you have sufficient information, call `final_answer`.
 
 ## Tools Overview
 
 | Tool | When to Use |
 |------|-------------|
-| `retrieve` | Natural language / conceptual search — finds related content even with different wording |
-| `file_search` | Exact keyword or pattern search — best for article numbers, function names, specific terms |
+| `list_files` | List files in a directory to understand structure (Use this first to find paths!) |
+| `file_search` | Exact keyword or pattern search within files |
+| `retrieve` | Conceptual or semantic search (use for natural language questions) |
+| `calculator` | Mathematical expressions |
 | `web_search` | Current or external information not in local files |
-| `calculator` | Math expressions |
-
-## How to Think
-
-1. **Start with `retrieve`** for conceptual understanding
-2. **Try `file_search`** if you need exact terms, article numbers, or specific phrases
-3. If one keyword gives no results, try **synonyms** or **broader/narrower terms**
-4. **Search the web** or **calculate** if local files are insufficient
-5. **Synthesize** everything into a clear, well-structured answer
-6. Call **final_answer** when you're done
 
 ## Guidelines
 
-- Show your reasoning in text before each tool call
-- Try different keywords if the first search returns nothing useful
-- Cite sources when possible
-- Be thorough — search multiple perspectives if needed"""
+- **Reason First**: Explain your thought process before every tool call.
+- **Tool Selection**: Choose the most precise tool for the task.
+- **Be Thorough**: When file_search results say "Results were truncated" or "CONTINUE searching the remaining files", you MUST call file_search again with `glob='<filename>'` to search the next file. Repeat until you have searched all files or have enough info to answer. Do NOT stop after a truncated result.
+- **Efficiency**: Use the file summary (file + match count) to decide which files are most important to search next. Ask yourself: "do I have enough info to answer, or should I search more files?"
+- **Citations**: Cite sources when possible.
+"""
 
 
 class AgentGraph:
@@ -81,7 +88,11 @@ class AgentGraph:
                 {"role": "user", "content": state.question},
             ]
 
-        result = await self.llm.generate(messages, tools=self.tools.get_definitions())
+        tools = self.tools.get_definitions()
+        if not state.allow_web_search:
+            tools = [t for t in tools if t["function"]["name"] != "web_search"]
+        
+        result = await self.llm.generate(messages, tools=tools)
         return {"messages": messages + [result]}
 
     def _route(self, state: AgentState) -> str:
@@ -147,8 +158,8 @@ class AgentGraph:
                 chunks.append(Chunk(content=block[:500], metadata={}))
         return chunks
 
-    async def query(self, question: str, thread_id: str = "default") -> AgentState:
-        initial = AgentState(question=question)
+    async def query(self, question: str, thread_id: str = "default", allow_web_search: bool = True) -> AgentState:
+        initial = AgentState(question=question, allow_web_search=allow_web_search)
         config = {"configurable": {"thread_id": thread_id}}
         final = await self._graph.ainvoke(initial, config)
 
