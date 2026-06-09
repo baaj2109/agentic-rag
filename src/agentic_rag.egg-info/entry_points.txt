@@ -1,3 +1,0 @@
-[console_scripts]
-agentic-rag = agentic_rag.cli:app
-agentic-rag-api = agentic_rag.api:run

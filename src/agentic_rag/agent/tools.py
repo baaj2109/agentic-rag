@@ -365,8 +365,8 @@ class ToolRegistry:
     async def read_file(path: str, max_lines: int = 200) -> str:
         """Read the contents of a file.
 
-        If ``path`` is relative and does not exist, it is resolved against
-        ``settings.file_search_path``.
+        For relative paths, the file is first looked up under
+        ``settings.file_search_path``, then the current working directory.
 
         Args:
             path: Absolute or relative file path.
@@ -376,7 +376,7 @@ class ToolRegistry:
             str: File contents or error message.
         """
         file_path = Path(path)
-        if not file_path.exists() and not file_path.is_absolute():
+        if not file_path.is_absolute():
             alt = Path(settings.file_search_path).resolve() / path
             if alt.exists():
                 file_path = alt
