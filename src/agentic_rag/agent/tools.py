@@ -21,6 +21,7 @@ class ToolRegistry:
     def __init__(self, vector_store: VectorStore | None = None):
         self.store = vector_store or VectorStore()
         self.embeddings = EmbeddingClient()
+        # 註冊所有工具：名稱 → 方法對應
         self._tools: dict[str, Any] = {
             "retrieve": self.retrieve,
             "file_search": self.file_search,
@@ -197,8 +198,10 @@ class ToolRegistry:
             str: Formatted search results or a "no results" message.
         """
         q = Query(text=query, top_k=5)
+        # 先用向量嵌入做語義搜尋
         embed = await self.embeddings.embed([query])
         chunks = self.store.search(q, embeddings=embed)
+        # embedding 沒結果時 fallback 到純文字搜尋
         if not chunks:
             chunks = self.store.search(Query(text=query, top_k=3))
         if not chunks:
@@ -227,9 +230,11 @@ class ToolRegistry:
         if not search_path.exists():
             return f"Search path '{search_path}' does not exist."
 
+        # 建構 ripgrep 命令列的輔助函數
         def _rg_args(extra: list[str] | None = None) -> list[str]:
             cmd = [
                 "rg", "--color", "never", "--no-ignore",
+                # 排除常見的無關目錄
                 "--glob", "!**/node_modules/**",
                 "--glob", "!**/__pycache__/**",
                 "--glob", "!**/.*/**",
@@ -241,6 +246,7 @@ class ToolRegistry:
             cmd.append(str(search_path))
             return cmd
 
+        # 第一步：統計各檔案的匹配數（輕量 + 快速）
         try:
             count_result = subprocess.run(
                 _rg_args(["--count-matches", pattern]),
@@ -251,9 +257,11 @@ class ToolRegistry:
         except FileNotFoundError:
             return "ripgrep (rg) is not installed. Install it with: brew install ripgrep"
 
+        # ripgrep 回傳碼 1 且無輸出代表沒找到任何匹配
         if count_result.returncode == 1 and not count_result.stdout:
             return f"[FILE SEARCH] No matches found for pattern: {pattern} in {search_path}"
 
+        # 解析 count 結果：每行格式為 "檔案路徑:匹配數"
         file_counts = []
         for line in count_result.stdout.strip().split("\n"):
             if ":" in line:
@@ -263,6 +271,7 @@ class ToolRegistry:
         summary_lines = [f"  {f} ({c} matches)" for f, c in file_counts]
         summary = f"[FILE SEARCH] Found matches for '{pattern}' across {len(file_counts)} files:\n" + "\n".join(summary_lines)
 
+        # 第二步：取得詳細匹配內容（含上下文）
         try:
             detail_result = subprocess.run(
                 _rg_args(["--line-number", "--context", "2", pattern]),
@@ -273,7 +282,9 @@ class ToolRegistry:
             return summary + "\n\n(detail timed out, use --glob to search a specific file)"
 
         COMPACT_LIMIT = 16000
+        # 如果結果太大，壓縮成精簡模式（僅顯示路由摘要）
         if len(output) > COMPACT_LIMIT:
+            # 只拿行號和匹配行（不含 context），減少體積
             compact_result = subprocess.run(
                 _rg_args(["--line-number", pattern]),
                 capture_output=True, text=True, timeout=30,
@@ -287,6 +298,7 @@ class ToolRegistry:
                     fname, rest = line.split(":", 1)
                     per_file.setdefault(fname, []).append(rest.strip())
 
+            # 自動提取 API route 定義（支援 Flask/FastAPI 風格）
             blocks = []
             total = 0
             for fname, matches in per_file.items():
@@ -332,6 +344,7 @@ class ToolRegistry:
             "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos,
             "pi": math.pi, "e": math.e,
         }
+        # 注意：eval 中 __builtins__ 設為空以確保安全
         result = eval(safe, {"__builtins__": {}}, allowed)
         return str(result)
 
@@ -355,6 +368,7 @@ class ToolRegistry:
             path = root
         if not path.exists() or not path.is_dir():
             return f"Error: Directory '{path}' does not exist."
+        # 列出目錄內容，目錄名稱後面加 "/" 方便辨識
         items = sorted(
             f.name + ("/" if f.is_dir() else "")
             for f in path.iterdir()
@@ -376,6 +390,7 @@ class ToolRegistry:
             str: File contents or error message.
         """
         file_path = Path(path)
+        # 相對路徑：優先從 file_search_path 解析，避免讀到 CWD 下的同名檔案
         if not file_path.is_absolute():
             alt = Path(settings.file_search_path).resolve() / path
             if alt.exists():
@@ -385,6 +400,7 @@ class ToolRegistry:
         if not file_path.is_file():
             return f"Error: '{path}' is not a file."
         try:
+            # 以 UTF-8 讀取檔案，分行後依 max_lines 決定是否截斷
             lines = file_path.read_text(encoding="utf-8").splitlines()
             if len(lines) > max_lines:
                 content = "\n".join(lines[:max_lines])

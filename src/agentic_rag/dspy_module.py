@@ -74,16 +74,21 @@ class DSPyAgentCaller:
         Returns:
             dict: Assistant response with optional tool_calls.
         """
+        # 將 messages + tools 轉成純文字 prompt
         prompt = self._build_prompt(messages, tools)
+        # 呼叫 DSPy LM 取得回應
         response = self.lm(
             prompt, temperature=self.lm.kwargs.get("temperature", 0.3)
         )
+        # DSPy 回傳 list 時取第一個元素
         raw = response[0] if isinstance(response, list) else str(response)
 
+        # 嘗試從純文字輸出中解析工具呼叫
         parsed = self._try_parse_tool_call(raw, tools)
         if parsed:
             return parsed
 
+        # 沒有 tool call 就當作一般文字回應
         return {"role": "assistant", "content": raw}
 
     def _build_prompt(
@@ -98,12 +103,14 @@ class DSPyAgentCaller:
         Returns:
             str: Formatted prompt string.
         """
+        # 列出可用工具（隱藏 submit_answer，最後統一處理）
         tool_lines = [
             f"- {t['function']['name']}: {t['function']['description']}"
             for t in tools
             if t.get("function", {}).get("name") != "submit_answer"
         ]
         tool_descriptions = "\n".join(tool_lines)
+        # 產生工具呼叫格式範例
         tool_examples = "\n".join(
             self._tool_example(t) for t in tools if t.get("function", {})
         )
@@ -111,6 +118,7 @@ class DSPyAgentCaller:
         system_msg = messages[0]["content"] if messages else ""
         user_msg = messages[-1]["content"] if messages else ""
 
+        # 建構完整的 prompt：system + 工具列表 + 範例格式 + 歷史對話
         prompt = (
             f"{system_msg}\n\n"
             f"## Available Tools\n{tool_descriptions}\n\n"
@@ -121,6 +129,7 @@ class DSPyAgentCaller:
             f"submit_answer: answer=your complete answer here\n"
         )
 
+        # 加入歷史互動記錄（略過 system 和最新的 user 訊息）
         history = []
         for m in messages[1:-1]:
             role = m["role"]
@@ -137,6 +146,7 @@ class DSPyAgentCaller:
                 history.append(f"[{role}] {content[:200]}")
 
         if history:
+            # 只保留最近 12 步歷史，避免 prompt 過長
             prompt += "\n## Previous Steps\n" + "\n".join(history[-12:])
 
         prompt += f"\n## Current Task\n{user_msg}\n\nYour response:"
@@ -177,6 +187,7 @@ class DSPyAgentCaller:
         if not stripped:
             return None
 
+        # 逐一比對每個工具的呼叫格式
         for t in tools:
             fn = t.get("function", {})
             name = fn.get("name", "")
@@ -184,8 +195,10 @@ class DSPyAgentCaller:
                 continue
 
             props = fn.get("parameters", {}).get("properties", {})
+            # 取得第一個參數名稱做為 key（大多工具只有一個必要參數）
             first_key = next(iter(props)) if props else None
 
+            # 用 regex 比對 "工具名稱: 參數" 或 "工具名稱(參數)"
             m = re.search(
                 rf"{re.escape(name)}\s*[:(=]\s*(.*?)$",
                 stripped,
@@ -198,11 +211,13 @@ class DSPyAgentCaller:
 
             parsed_args: dict[str, Any] = {}
 
+            # 先嘗試 JSON 解析（支援完整 JSON 參數格式）
             try:
                 parsed_args = json.loads(raw_args)
             except json.JSONDecodeError:
                 pass
 
+            # JSON 解析失敗時，嘗試 "key=value" 格式
             if not parsed_args and first_key:
                 kv_m = re.match(
                     rf"(\w+)\s*=\s*(.+)", raw_args, re.DOTALL
@@ -210,10 +225,12 @@ class DSPyAgentCaller:
                 if kv_m and kv_m.group(1) in props:
                     parsed_args[kv_m.group(1)] = kv_m.group(2).strip().strip("'\"")
 
+            # 最後嘗試直接把整個參數當作第一個參數值
             if not parsed_args and first_key:
                 parsed_args[first_key] = raw_args.strip().strip("'\"")
 
             if parsed_args:
+                # 回傳與 LLMClient.generate 相容的格式
                 return {
                     "role": "assistant",
                     "content": "",
@@ -269,6 +286,7 @@ class DSPyReflector:
             chunks=chunks or "(none)",
         )
 
+        # 最多重試 3 次，避免空回應
         for attempt in range(3):
             if attempt > 0:
                 import asyncio
@@ -281,9 +299,11 @@ class DSPyReflector:
             if not content:
                 continue
 
+            # 判斷是否充分回答
             if "SUFFICIENT" in content:
                 return True, ""
 
+            # 解析 INSUFFICIENT 後的具體原因
             for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
                 idx = content.find(prefix.upper())
                 if idx >= 0:
@@ -292,6 +312,7 @@ class DSPyReflector:
                         return False, feedback
                     break
 
+        # 3 次都失敗就回傳預設 feedback
         return False, f"the answer did not fully address: {question}"
 
 

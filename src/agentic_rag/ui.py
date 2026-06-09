@@ -23,6 +23,7 @@ def run_async(coro):
     return loop.run_until_complete(coro)
 
 
+# 初始化 session state
 if "messages" not in st.session_state:
     st.session_state.messages = []
 if "graph" not in st.session_state:
@@ -82,6 +83,7 @@ with st.sidebar:
         st.rerun()
 
 
+# 顯示歷史訊息
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
@@ -97,6 +99,7 @@ for msg in st.session_state.messages:
                     label = f"[{role}] → {tool}" if tool else f"[{role}] {s.get('content', '')[:100]}"
                     st.text(label)
 
+# 處理使用者輸入
 if question := st.chat_input("Ask a question..."):
     st.session_state.messages.append({"role": "user", "content": question})
     with st.chat_message("user"):
@@ -108,6 +111,7 @@ if question := st.chat_input("Ask a question..."):
                 st.session_state.graph.query(question)
             )
         st.markdown(result.answer)
+        # 從 state 中提取來源和追蹤步驟
         sources = [c.metadata.get("source", "") for c in result.retrieved_chunks]
         steps = [
             {

@@ -28,6 +28,7 @@ def query(question: str, thread_id: str = "default", no_web_search: bool = typer
         with console.status("[bold green]Thinking..."):
             result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search)
         console.print(Panel(Markdown(result.answer), title="Answer"))
+        # 顯示 ReAct 追蹤：列出 assistant 的 tool call 和 tool 回傳結果
         if result.messages:
             console.print("\n[dim]ReAct trace:[/dim]")
             for m in result.messages:
@@ -60,10 +61,12 @@ def index(
         docs = await DocumentLoader.load(source)
         console.print(f"  Loaded {len(docs)} document(s)")
 
+        # 將文件分割成 chunks
         chunker = TextChunker(chunk_size=chunk_size, overlap=chunk_overlap)
         chunks = chunker.chunk_documents(docs)
         console.print(f"  Created {len(chunks)} chunk(s)")
 
+        # 產生向量嵌入並存入資料庫
         with console.status("[bold green]Generating embeddings..."):
             texts = [c.content for c in chunks]
             embeds = await embeddings.embed(texts)

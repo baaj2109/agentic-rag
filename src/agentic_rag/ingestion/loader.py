@@ -63,6 +63,7 @@ class DocumentLoader:
         path = Path(path)
         reader = PdfReader(str(path))
         pages = []
+        # 逐頁提取文字，跳過空白頁
         for i, page in enumerate(reader.pages):
             text = page.extract_text()
             if text.strip():
@@ -91,6 +92,7 @@ class DocumentLoader:
             resp = await client.get(url)
             resp.raise_for_status()
             soup = BeautifulSoup(resp.text, "html.parser")
+            # 移除網頁中不相關的元素
             for tag in soup(["script", "style", "nav", "footer", "header"]):
                 tag.decompose()
             text = soup.get_text(separator="\n", strip=True)
@@ -110,9 +112,11 @@ class DocumentLoader:
         """
         path = Path(path)
         docs: list[Document] = []
+        # 遞迴遍歷目錄中所有檔案
         for file in path.rglob("*"):
             if file.is_file() and not any(p.startswith(".") for p in file.relative_to(path).parts):
                 ext = file.suffix.lower()
+                # 跳過二進位檔案（圖片、壓縮檔等）
                 if ext in _BINARY_EXTS:
                     continue
                 try:
@@ -136,6 +140,7 @@ class DocumentLoader:
         Returns:
             list[Document]: The loaded documents.
         """
+        # 根據路徑前綴或副檔名自動選擇載入方式
         if path_or_url.startswith(("http://", "https://")):
             return await DocumentLoader.load_web(path_or_url)
         p = Path(path_or_url)
@@ -146,4 +151,5 @@ class DocumentLoader:
             return await DocumentLoader.load_pdf(p)
         if ext in (".md", ".mdx"):
             return await DocumentLoader.load_markdown(p)
+        # 預設當作純文字處理
         return await DocumentLoader.load_text(p)

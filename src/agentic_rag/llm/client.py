@@ -31,6 +31,7 @@ class LLMClient:
             from anthropic import AsyncAnthropic
             return AsyncAnthropic(api_key=settings.anthropic_api_key)
         if self.provider == "ollama":
+            # Ollama 提供相容 OpenAI 的 API 端點
             return OpenAI(base_url=f"{settings.ollama_base_url}/v1", api_key="ollama")
         raise ValueError(f"Unsupported LLM provider: {self.provider}")
 
@@ -61,13 +62,16 @@ class LLMClient:
         if tools:
             kwargs["tools"] = tools
 
+        # Anthropic 有獨立處理路徑（system prompt 分開傳）
         if self.provider == "anthropic":
             return await self._generate_anthropic(**kwargs)
 
+        # OpenAI / Ollama 走同一套 API
         resp = await self._client.chat.completions.create(**kwargs)
         msg = resp.choices[0].message
 
         result = {"role": "assistant", "content": msg.content or ""}
+        # 如果有 tool_calls 就一併回傳
         if msg.tool_calls:
             result["tool_calls"] = [
                 {
@@ -91,6 +95,7 @@ class LLMClient:
         Returns:
             dict with ``role`` and ``content``.
         """
+        # Anthropic 將 system prompt 從 messages 中分離出來
         messages = kwargs.pop("messages")
         tools = kwargs.pop("tools", None)
         system = ""
@@ -120,10 +125,10 @@ class EmbeddingClient:
         self._client = self._build_client()
 
     def _build_client(self):
-        """Return the provider-specific embedding client.
+        """Return the provider-specific API client instance.
 
         Returns:
-            OpenAI | None: The API client, or None for local embedding.
+            OpenAI | AsyncAnthropic: Provider client
         """
         if self.provider in ("openai", "ollama"):
             base = (
@@ -148,6 +153,7 @@ class EmbeddingClient:
         """
         if self.provider == "local":
             return await self._embed_local(texts)
+        # OpenAI / Ollama 走 API 嵌入
         resp = await self._client.embeddings.create(model=self.model, input=texts)
         return [d.embedding for d in resp.data]
 

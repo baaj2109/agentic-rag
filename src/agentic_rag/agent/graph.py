@@ -81,6 +81,7 @@ class AgentGraph:
     """
 
     def __init__(self):
+        # 初始化向量儲存、LLM 客戶端和工具註冊表
         self.store = VectorStore()
         self.llm = LLMClient()
         self.tools = ToolRegistry(vector_store=self.store)
@@ -94,13 +95,17 @@ class AgentGraph:
         """
         workflow = StateGraph(AgentState)
 
+        # 註冊三個核心節點
         workflow.add_node("agent", self._call_agent)
         workflow.add_node("execute_tool", self._execute_tool)
         workflow.add_node("reflect", self._reflect)
 
+        # agent → 有 tool call 就執行工具，否則結束
         workflow.set_entry_point("agent")
         workflow.add_conditional_edges("agent", self._route, {"execute_tool": "execute_tool", END: END})
+        # 工具執行完後進反思節點
         workflow.add_edge("execute_tool", "reflect")
+        # 反思後：通過就結束，不通過就回 agent 重試
         workflow.add_conditional_edges("reflect", self._route_after_reflect, {"agent": "agent", END: END})
 
         checkpointer = self._build_checkpointer()
@@ -133,6 +138,7 @@ class AgentGraph:
         messages = list(state.messages)
 
         if not messages:
+            # --- 首次呼叫：組裝 system prompt ---
             doc_count = self.store.count()
             if doc_count > 0:
                 kb = f"The knowledge base contains {doc_count} document chunks. Use `retrieve` to search them."
@@ -148,6 +154,7 @@ class AgentGraph:
                 )
 
             system_content = SYSTEM_PROMPT
+            # 如果 web search 被禁用，從 system prompt 中移除相關內容
             if not state.allow_web_search:
                 system_content = system_content.replace("| `web_search` | Current or external information not in local files |", "")
                 lines = system_content.split("\n")
@@ -167,10 +174,12 @@ class AgentGraph:
                 {"role": "user", "content": state.question},
             ]
 
+        # 取得工具定義，按權限過濾 web_search
         tools = self.tools.get_definitions()
         if not state.allow_web_search:
             tools = [t for t in tools if t["function"]["name"] != "web_search"]
 
+        # 根據設定選擇使用 DSPy 或直接 LLM
         if settings.dspy_enabled:
             caller = DSPyAgentCaller()
             result = await caller.call(messages, tools)
@@ -191,11 +200,14 @@ class AgentGraph:
         Returns:
             str: ``"execute_tool"`` or ``END``.
         """
+        # 已完成的狀態直接結束
         if state.finished:
             return END
+        # 超出最大步驟數也結束，避免無限迴圈
         if state.max_steps <= 0:
             return END
         last = state.messages[-1] if state.messages else {}
+        # 有 tool call 就去執行，否則代表 LLM 直接給出答案
         if last.get("tool_calls"):
             return "execute_tool"
         return END
@@ -209,6 +221,7 @@ class AgentGraph:
         Returns:
             str: ``"agent"`` or ``END``.
         """
+        # 反思通過就結束，否則回 agent 重試（直到用完 max_steps）
         if state.finished:
             return END
         if state.max_steps <= 0:
@@ -224,8 +237,10 @@ class AgentGraph:
         Returns:
             dict: Updated state with acceptance or rejection of the answer.
         """
+        # 只有當 agent 提交了答案才做反思
         if not (state.finished and state.answer):
             return {}
+        # 確保最後一步確實是 submit_answer 工具呼叫，而非其他方式
         if not self._last_tool_was(state, "submit_answer"):
             return {}
         return await self._verify_and_route(
@@ -249,12 +264,14 @@ class AgentGraph:
         Returns:
             dict: Updated state with answer acceptance or rejection + feedback.
         """
+        # 準備知識庫 chunks 作為驗證的上下文
         chunks_text = "\n\n".join(
             f"[{i+1}] {c.content[:600]}"
             for i, c in enumerate(state.retrieved_chunks[-8:])
         )
 
         if settings.dspy_enabled:
+            # 使用 DSPy 優化後的驗證器
             reflector = DSPyReflector()
             is_sufficient, feedback = await reflector.call(
                 question, candidate_answer, chunks_text,
@@ -263,6 +280,7 @@ class AgentGraph:
                 return {"answer": candidate_answer, "finished": True}
             content = f"INSUFFICIENT: {feedback}"
         else:
+            # 傳統方式：用 LLM 自身做驗證
             prompt = REFLECT_PROMPT.format(
                 question=question,
                 answer=candidate_answer,
@@ -275,18 +293,23 @@ class AgentGraph:
             )
             content = result.get("content", "")
 
+        # 檢查 LLM 是否認為答案足夠（只取前 60 字元，忽略後面可能有的解釋）
         if "SUFFICIENT" in content.upper()[:60]:
             return {"answer": candidate_answer, "finished": True}
 
+        # 解析 INSUFFICIENT 後的具體 feedback
         feedback = content
         for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
             idx = feedback.upper().find(prefix.upper())
             if idx >= 0:
+                # 去除前綴關鍵字，只保留具體原因
                 feedback = feedback[idx + len(prefix):].strip()
                 break
+        # feedback 太短或空白代表 LLM 給的內容無意義，用預設訊息代替
         if not feedback or len(feedback) < 10:
             feedback = f"the answer did not fully address: {question}"
 
+        # 把 feedback 寫入訊息列表，讓 agent 能在下一輪看到
         new_messages = list(state.messages)
         new_messages.append({
             "role": "system",
@@ -316,6 +339,7 @@ class AgentGraph:
         Returns:
             bool: True if the last message has a matching tool call.
         """
+        # 遍歷最後一條訊息中的所有 tool_calls，檢查是否有指定名稱的工具
         for tc in (state.messages[-1].get("tool_calls", []) if state.messages else []):
             if tc["function"]["name"] == name:
                 return True
@@ -337,20 +361,25 @@ class AgentGraph:
         last = state.messages[-1]
         tool_calls = last.get("tool_calls", [])
         
+        # 目前只支援單一工具呼叫
+        # 原因：DSPy 文字解析只能抓一個 tool call；ReAct 順序執行更適合反思流程
         tc = tool_calls[0]
         fn = tc["function"]
         name = fn["name"]
         try:
+            # 解析工具參數 JSON，若失敗則給空 dict，讓工具用預設值
             arguments = json.loads(fn["arguments"])
         except json.JSONDecodeError:
             arguments = {}
 
+        # submit_answer 是結束訊號，不執行任何工具
         if name == "submit_answer":
             return {
                 "answer": arguments.get("answer", ""),
                 "finished": True,
             }
 
+        # web_search 同時被禁用時直接擋掉
         if name == "web_search" and not state.allow_web_search:
             return {
                 "messages": list(state.messages) + [{
@@ -361,6 +390,7 @@ class AgentGraph:
                 }],
             }
 
+        # 實際執行工具
         output = await self.tools.execute(name, arguments)
         
         new_messages = list(state.messages)
@@ -371,9 +401,11 @@ class AgentGraph:
             "name": name,
         })
         
+        # 如果是 retrieve，把搜到的 chunks 存起來後續反思用
         updated_chunks = list(state.retrieved_chunks)
         if name == "retrieve":
             for chunk in self._chunks_from_output(output):
+                # 避免重複存入相同的 chunk
                 if chunk not in updated_chunks:
                     updated_chunks.append(chunk)
 
@@ -394,8 +426,10 @@ class AgentGraph:
         """
         from agentic_rag.models.schemas import Chunk
         chunks = []
+        # 用 "---" 分隔線拆分每個 chunk 區塊
         for block in output.split("\n\n---\n\n"):
             block = block.strip()
+            # 跳過空白區塊和 "No relevant documents" 這類無效訊息
             if block and not block.startswith("No "):
                 chunks.append(Chunk(content=block[:500], metadata={}))
         return chunks
@@ -419,25 +453,25 @@ class AgentGraph:
         initial = AgentState(question=question, allow_web_search=allow_web_search)
         config = {
             "configurable": {"thread_id": thread_id},
-            "recursion_limit": 50,
+            "recursion_limit": 50,  # LangGraph 最大遞迴次數，防止無限迴圈
         }
         final = await self._graph.ainvoke(initial, config)
 
         state = AgentState(**final)
 
-        # Fallback: grab last assistant text if no answer was produced via submit_answer
+        # --- 事後處理 ---
+        # 如果 agent 沒有透過 submit_answer 提交答案，抓最後一段 assistant 文字當作答案
         if not state.answer and state.messages:
             for msg in reversed(state.messages):
                 if msg.get("role") == "assistant" and msg.get("content"):
                     state.answer = msg["content"]
                     break
 
-        # Clean up text that looks like a raw function call
+        # 清理像是 submit_answer(...) 這類 raw function call 痕跡
         state.answer = self._extract_answer_text(state.answer)
 
-        # Post-hoc self-refinement: the graph-level reflection only fires when
-        # submit_answer is called as a tool. If the agent texted the answer instead
-        # (common with smaller LLMs), we verify it here.
+        # 事後反思：圖層級的反思只在 submit_answer 被當作工具呼叫時才觸發。
+        # 如果 agent 直接文字輸出答案（小型 LLM 常見），在此處補做驗證。
         if state.answer and not state.finished:
             result = await self._verify_and_route(state, state.answer, question)
             if result.get("finished"):
@@ -457,6 +491,7 @@ class AgentGraph:
             str: Cleaned answer text.
         """
         text = raw.strip()
+        # 用 regex 匹配 submit_answer({"answer": "..."}) 並只提取 answer 內容
         m = re.search(r'submit_answer\s*\(\s*\{.*?"answer"\s*:\s*"(.*?)"\s*.*?\)', text, re.DOTALL)
         if m:
             return m.group(1)

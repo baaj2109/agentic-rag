@@ -10,8 +10,8 @@ class TextChunker:
     """Splits documents into fixed-size overlapping chunks for embedding and retrieval."""
 
     def __init__(self, chunk_size: int = 512, overlap: int = 64):
-        self.chunk_size = chunk_size
-        self.overlap = overlap
+        self.chunk_size = chunk_size  # 每個 chunk 的字元數
+        self.overlap = overlap        # 前後 chunk 之間的重疊字元數
 
     def chunk_document(self, doc: Document) -> list[Chunk]:
         """Split a single document into overlapping chunks.
@@ -25,9 +25,11 @@ class TextChunker:
         chunks: list[Chunk] = []
         text = doc.content
         start = 0
+        # 用滑動視窗方式切割文字
         while start < len(text):
             end = start + self.chunk_size
             chunk_text = text[start:end]
+            # 跳過空白區塊
             if not chunk_text.strip():
                 start = end
                 continue
@@ -38,12 +40,13 @@ class TextChunker:
                     content=chunk_text,
                     metadata={
                         **doc.metadata,
-                        "chunk_start": start,
+                        "chunk_start": start,  # 記錄此 chunk 在原文件中的起始位置
                         "source": doc.source,
                     },
                     document_id=doc.id or chunk_id,
                 )
             )
+            # 下一次起點 = 目前起點 + chunk_size - overlap（形成重疊）
             start += self.chunk_size - self.overlap
         return chunks
 

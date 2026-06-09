@@ -59,6 +59,7 @@ async def lifespan(app: FastAPI):
     Args:
         app: The FastAPI application instance.
     """
+    # 在應用啟動時初始化共享實例（graph、store、embeddings）
     app.state.graph = AgentGraph()
     app.state.store = VectorStore()
     app.state.embeddings = EmbeddingClient()
@@ -117,6 +118,7 @@ async def query(req: QueryRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+    # 從 state 中提取 trace steps 和 sources
     steps = [
         {"role": m.get("role"), "content": m.get("content", "")[:200]}
         for m in result.messages
@@ -147,6 +149,7 @@ async def index(req: IndexRequest):
     if not path.exists() and not req.source.startswith(("http://", "https://")):
         raise HTTPException(status_code=404, detail=f"Path not found: {req.source}")
 
+    # 載入 → 分割 → 嵌入 → 儲存
     docs = await DocumentLoader.load(req.source)
     chunker = TextChunker(chunk_size=req.chunk_size, overlap=req.chunk_overlap)
     chunks = chunker.chunk_documents(docs)
@@ -175,11 +178,12 @@ async def index_file(file: UploadFile, chunk_size: int = 512, chunk_overlap: int
 
     filename = file.filename or f"upload_{uuid.uuid4().hex[:8]}"
     content = await file.read()
+    # 寫入暫存檔以便讓 DocumentLoader 統一處理
     temp = Path(f"/tmp/{uuid.uuid4()}_{filename}")
     temp.write_bytes(content)
 
     docs = await DocumentLoader.load(str(temp))
-    temp.unlink()
+    temp.unlink()  # 用完立即刪除
 
     chunker = TextChunker(chunk_size=chunk_size, overlap=chunk_overlap)
     chunks = chunker.chunk_documents(docs)

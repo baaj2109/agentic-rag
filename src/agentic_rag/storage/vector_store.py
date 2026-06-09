@@ -17,21 +17,24 @@ class VectorStore:
     """
 
     def __init__(self, collection_name: str = "documents"):
+        # 根據設定選擇 ChromaDB 連線模式
         if settings.vector_store_type == "http":
             self.client = chromadb.HttpClient(
                 host=settings.chroma_host,
                 port=settings.chroma_port,
             )
         else:
+            # 本地持久化儲存
             persist = str(Path(settings.chroma_persist_dir).absolute())
             self.client = chromadb.PersistentClient(path=persist)
 
+        # 取得或建立 collection，使用餘弦相似度作為距離度量
         self.collection = self.client.get_or_create_collection(
             name=collection_name,
             metadata={"hnsw:space": "cosine"},
         )
 
-    MAX_BATCH_SIZE = 4161
+    MAX_BATCH_SIZE = 4161  # ChromaDB 批次寫入上限
 
     def add_chunks(self, chunks: list[Chunk], embeddings: list[list[float]] | None = None):
         """Insert chunks into the vector store in batches.
@@ -44,6 +47,7 @@ class VectorStore:
         documents = [c.content for c in chunks]
         metadatas = [c.metadata or None for c in chunks]
 
+        # 分批寫入以避免超過 ChromaDB 的單次請求限制
         for i in range(0, len(ids), self.MAX_BATCH_SIZE):
             end = i + self.MAX_BATCH_SIZE
             self.collection.add(
@@ -67,6 +71,7 @@ class VectorStore:
             "n_results": query.top_k,
             "include": ["documents", "metadatas", "distances"],
         }
+        # 優先使用預先計算好的向量嵌入
         if embeddings:
             kwargs["query_embeddings"] = embeddings
         else:
@@ -77,6 +82,7 @@ class VectorStore:
 
         result = self.collection.query(**kwargs)
 
+        # 將 ChromaDB 回傳的結果轉換為 Chunk 物件
         chunks: list[Chunk] = []
         if result["ids"]:
             for i, doc_id in enumerate(result["ids"][0]):
@@ -95,6 +101,7 @@ class VectorStore:
             self.client.delete_collection(self.collection.name)
         except Exception:
             pass
+        # 刪除後重新建立空 collection
         self.collection = self.client.get_or_create_collection(
             name=self.collection.name,
             metadata={"hnsw:space": "cosine"},
