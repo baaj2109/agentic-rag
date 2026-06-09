@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
@@ -34,7 +35,7 @@ SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have ac
 | `file_search` | Exact keyword or pattern search within files |
 | `retrieve` | Conceptual or semantic search (use for natural language questions) |
 | `calculator` | Mathematical expressions |
-| `web_search` | Current or external information not in local files |
+ | `web_search` | Current or external information not in local files |
 
 ## Guidelines
 
@@ -43,7 +44,26 @@ SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have ac
 - **Be Thorough**: When file_search results say "Results were truncated" or "CONTINUE searching the remaining files", you MUST call file_search again with `glob='<filename>'` to search the next file. Repeat until you have searched all files or have enough info to answer. Do NOT stop after a truncated result.
 - **Efficiency**: Use the file summary (file + match count) to decide which files are most important to search next. Ask yourself: "do I have enough info to answer, or should I search more files?"
 - **Citations**: Cite sources when possible.
-"""
+
+## CRITICAL: Use the `submit_answer` tool
+
+You MUST call the `submit_answer` tool to submit your answer. Simply explaining what you found in text does NOT count as an answer. Always end your response by calling `submit_answer` with your complete, well-structured answer."""
+
+REFLECT_PROMPT = """Evaluate whether the agent's response adequately answers the user's question.
+
+Focus on: does the response directly address the question with specific, relevant information?
+Do NOT penalize for missing "evidence" — the agent may have used tools (file_search, web_search) whose results are not shown here.
+
+Question: {question}
+
+Agent's response: {answer}
+
+Available knowledge-base chunks (may be empty if agent used other tools):
+{chunks}
+
+Reply with exactly one line beginning with SUFFICIENT or INSUFFICIENT:
+- SUFFICIENT — the response is a proper answer that addresses the question
+- INSUFFICIENT: <the specific information that is still missing or what makes the response inadequate>"""
 
 
 class AgentGraph:
@@ -58,17 +78,19 @@ class AgentGraph:
 
         workflow.add_node("agent", self._call_agent)
         workflow.add_node("execute_tool", self._execute_tool)
+        workflow.add_node("reflect", self._reflect)
 
         workflow.set_entry_point("agent")
         workflow.add_conditional_edges("agent", self._route, {"execute_tool": "execute_tool", END: END})
-        workflow.add_edge("execute_tool", "agent")
+        workflow.add_edge("execute_tool", "reflect")
+        workflow.add_conditional_edges("reflect", self._route_after_reflect, {"agent": "agent", END: END})
 
         checkpointer = self._build_checkpointer()
         return workflow.compile(checkpointer=checkpointer)
 
     def _build_checkpointer(self):
         if settings.checkpoint_type == "postgres":
-            from langgraph.checkpoint.postgres import PostgresSaver
+            from langgraph.checkpoint.postgres import PostgresSaver #type: ignore
             checkpointer = PostgresSaver.from_conn_string(settings.postgres_uri)
             return checkpointer
         return MemorySaver()
@@ -96,17 +118,88 @@ class AgentGraph:
         return {"messages": messages + [result]}
 
     def _route(self, state: AgentState) -> str:
-        if state.finished or state.answer:
+        if state.finished:
             return END
-
         if state.max_steps <= 0:
             return END
-
         last = state.messages[-1] if state.messages else {}
         if last.get("tool_calls"):
             return "execute_tool"
-
         return END
+
+    def _route_after_reflect(self, state: AgentState) -> str:
+        if state.finished:
+            return END
+        if state.max_steps <= 0:
+            return END
+        return "agent"
+
+    async def _reflect(self, state: AgentState) -> dict:
+        if not (state.finished and state.answer):
+            return {}
+        if not self._last_tool_was(state, "submit_answer"):
+            return {}
+        return await self._verify_and_route(
+            state, state.answer, state.question,
+        )
+
+    async def _verify_and_route(
+        self, state: AgentState, candidate_answer: str, question: str,
+    ) -> dict:
+        chunks_text = "\n\n".join(
+            f"[{i+1}] {c.content[:600]}"
+            for i, c in enumerate(state.retrieved_chunks[-8:])
+        )
+
+        prompt = REFLECT_PROMPT.format(
+            question=question,
+            answer=candidate_answer,
+            chunks=chunks_text or "(none retrieved)",
+        )
+
+        result = await self.llm.generate(
+            [{"role": "system", "content": prompt}],
+            temperature=0.0,
+            max_tokens=200,
+        )
+        content = result.get("content", "")
+
+        if "SUFFICIENT" in content.upper()[:60]:
+            return {"answer": candidate_answer, "finished": True}
+
+        feedback = content
+        for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
+            idx = feedback.upper().find(prefix.upper())
+            if idx >= 0:
+                feedback = feedback[idx + len(prefix):].strip()
+                break
+        if not feedback or len(feedback) < 10:
+            feedback = f"the answer did not fully address: {question}"
+
+        new_messages = list(state.messages)
+        new_messages.append({
+            "role": "system",
+            "content": (
+                f"[Self-Reflection Review]\n"
+                f"The answer was rejected because: {feedback}\n\n"
+                f"Please search for more specific information to improve the answer, "
+                f"then call submit_answer again with a corrected version."
+            ),
+        })
+
+        return {
+            "messages": new_messages,
+            "answer": "",
+            "finished": False,
+            "max_steps": state.max_steps - 1,
+        }
+
+    @staticmethod
+    def _last_tool_was(state: AgentState, name: str) -> bool:
+        for tc in (state.messages[-1].get("tool_calls", []) if state.messages else []):
+            if tc["function"]["name"] == name:
+                return True
+        return False
 
     async def _execute_tool(self, state: AgentState) -> dict:
         last = state.messages[-1]
@@ -121,7 +214,7 @@ class AgentGraph:
         except json.JSONDecodeError:
             arguments = {}
 
-        if name == "final_answer":
+        if name == "submit_answer":
             return {
                 "answer": arguments.get("answer", ""),
                 "finished": True,
@@ -160,13 +253,40 @@ class AgentGraph:
 
     async def query(self, question: str, thread_id: str = "default", allow_web_search: bool = True) -> AgentState:
         initial = AgentState(question=question, allow_web_search=allow_web_search)
-        config = {"configurable": {"thread_id": thread_id}}
+        config = {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": 50,
+        }
         final = await self._graph.ainvoke(initial, config)
 
-        if not final.get("answer") and final.get("messages"):
-            for msg in reversed(final.get("messages")):
+        state = AgentState(**final)
+
+        # Fallback: grab last assistant text if no answer was produced via submit_answer
+        if not state.answer and state.messages:
+            for msg in reversed(state.messages):
                 if msg.get("role") == "assistant" and msg.get("content"):
-                    final["answer"] = msg["content"]
+                    state.answer = msg["content"]
                     break
 
-        return AgentState(**final)
+        # Clean up text that looks like a raw function call
+        state.answer = self._extract_answer_text(state.answer)
+
+        # Post-hoc self-refinement: the graph-level reflection only fires when
+        # submit_answer is called as a tool. If the agent texted the answer instead
+        # (common with smaller LLMs), we verify it here.
+        if state.answer and not state.finished:
+            result = await self._verify_and_route(state, state.answer, question)
+            if result.get("finished"):
+                state.answer = result.get("answer", state.answer)
+                state.finished = True
+
+        return state
+
+    @staticmethod
+    def _extract_answer_text(raw: str) -> str:
+        text = raw.strip()
+        # Match: submit_answer({"answer": "..."}) or submit_answer({"answer":"..."})
+        m = re.search(r'submit_answer\s*\(\s*\{.*?"answer"\s*:\s*"(.*?)"\s*.*?\)', text, re.DOTALL)
+        if m:
+            return m.group(1)
+        return text

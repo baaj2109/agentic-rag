@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.1"
+    ollama_model: str = "gemma4:e2b-mlx"
 
     embedding_provider: str = "local"
     embedding_model: str = "all-MiniLM-L6-v2"

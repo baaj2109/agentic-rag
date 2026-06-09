@@ -117,7 +117,7 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
-                    "name": "final_answer",
+                    "name": "submit_answer",
                     "description": "Provide the final answer. Call this when you have enough information.",
                     "parameters": {
                         "type": "object",
