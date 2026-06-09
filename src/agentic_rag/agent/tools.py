@@ -12,6 +12,12 @@ from agentic_rag.storage.vector_store import VectorStore
 
 
 class ToolRegistry:
+    """Registry of all tools the agent can invoke.
+
+    Each tool is registered by name in ``self._tools`` and exposed to the LLM
+    via ``get_definitions()`` in the OpenAI / Anthropic tool-calling format.
+    """
+
     def __init__(self, vector_store: VectorStore | None = None):
         self.store = vector_store or VectorStore()
         self.embeddings = EmbeddingClient()
@@ -21,9 +27,11 @@ class ToolRegistry:
             "calculator": self.calculator,
             "web_search": self.web_search,
             "list_files": self.list_files,
+            "read_file": self.read_file,
         }
 
     def get_definitions(self) -> list[dict]:
+        """Return tool definitions in OpenAI-compatible function-calling format."""
         return [
             {
                 "type": "function",
@@ -84,16 +92,15 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "list_files",
-                    "description": "List all files in a specific directory. Use this when asked for file lists.",
+                    "description": "List all files in a directory of the project. Defaults to the project root. Specify a subdirectory (e.g. 'src', 'docs') to list its contents.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "directory": {
                                 "type": "string",
-                                "description": "The directory path to list",
+                                "description": "Subdirectory to list (optional — defaults to project root)",
                             }
                         },
-                        "required": ["directory"],
                     },
                 },
             },
@@ -117,7 +124,7 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
-                    "name": "final_answer",
+                    "name": "submit_answer",
                     "description": "Provide the final answer. Call this when you have enough information.",
                     "parameters": {
                         "type": "object",
@@ -136,9 +143,39 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read the full contents of a file. Use after list_files to inspect README, config files, source code, or any file by path.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "Absolute or relative path to the file",
+                            },
+                            "max_lines": {
+                                "type": "integer",
+                                "description": "Maximum lines to read (default: 200)",
+                            },
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
         ]
 
     async def execute(self, name: str, arguments: dict[str, Any]) -> str:
+        """Look up a tool by name and call it with the given arguments.
+
+        Args:
+            name: Tool name (must be a key in ``self._tools``).
+            arguments: Keyword arguments for the tool function.
+
+        Returns:
+            str: Tool output or error message.
+        """
         fn = self._tools.get(name)
         if not fn:
             return f"Error: unknown tool '{name}'"
@@ -148,6 +185,17 @@ class ToolRegistry:
             return f"Error executing {name}: {e}"
 
     async def retrieve(self, query: str) -> str:
+        """Semantically search the vector store for chunks relevant to the query.
+
+        Falls back to a plain-text search if the embedding-based search
+        returns no results.
+
+        Args:
+            query: Natural-language search query.
+
+        Returns:
+            str: Formatted search results or a "no results" message.
+        """
         q = Query(text=query, top_k=5)
         embed = await self.embeddings.embed([query])
         chunks = self.store.search(q, embeddings=embed)
@@ -162,6 +210,18 @@ class ToolRegistry:
         return f"[KNOWLEDGE BASE] Retrieved {len(chunks)} relevant chunks from the knowledge base:\n\n" + "\n\n---\n\n".join(result)
 
     async def file_search(self, pattern: str, glob: str | None = None) -> str:
+        """Search file contents with ripgrep within the project root.
+
+        Returns a per-file match summary plus contextual details. When results
+        are very large, an API-route summary is extracted for codebases.
+
+        Args:
+            pattern: Regex search pattern.
+            glob: Optional file glob filter (e.g. ``*.py``).
+
+        Returns:
+            str: Formatted match results.
+        """
         import re
         search_path = Path(settings.file_search_path)
         if not search_path.exists():
@@ -255,6 +315,17 @@ class ToolRegistry:
 
     @staticmethod
     async def calculator(expression: str) -> str:
+        """Evaluate a mathematical expression safely.
+
+        Only a limited set of functions (abs, round, sqrt, sin, cos, …) and
+        constants (pi, e) are available. Python built-ins are blocked.
+
+        Args:
+            expression: Math expression string (e.g. ``2 + 2``, ``sqrt(16)``).
+
+        Returns:
+            str: The computed result.
+        """
         safe = expression.replace("^", "**")
         allowed = {
             "abs": abs, "round": round, "min": min, "max": max, "sum": sum,
@@ -265,16 +336,75 @@ class ToolRegistry:
         return str(result)
 
     @staticmethod
-    async def list_files(directory: str) -> str:
-        path = Path(directory)
+    async def list_files(directory: str = "") -> str:
+        """List files and directories under the project root.
+
+        The optional ``directory`` parameter is treated as a subdirectory
+        relative to ``settings.file_search_path``.
+
+        Args:
+            directory: Optional subdirectory name.
+
+        Returns:
+            str: Newline-separated file/directory listing.
+        """
+        root = Path(settings.file_search_path).resolve()
+        if directory:
+            path = root / directory
+        else:
+            path = root
         if not path.exists() or not path.is_dir():
-            return f"Error: Directory '{directory}' does not exist or is not a directory."
-        
-        files = [f.name for f in path.iterdir()]
-        return "\n".join(files) if files else "Directory is empty."
+            return f"Error: Directory '{path}' does not exist."
+        items = sorted(
+            f.name + ("/" if f.is_dir() else "")
+            for f in path.iterdir()
+        )
+        return "\n".join(items) if items else "Directory is empty."
+
+    @staticmethod
+    async def read_file(path: str, max_lines: int = 200) -> str:
+        """Read the contents of a file.
+
+        For relative paths, the file is first looked up under
+        ``settings.file_search_path``, then the current working directory.
+
+        Args:
+            path: Absolute or relative file path.
+            max_lines: Maximum lines to return (longer files are truncated).
+
+        Returns:
+            str: File contents or error message.
+        """
+        file_path = Path(path)
+        if not file_path.is_absolute():
+            alt = Path(settings.file_search_path).resolve() / path
+            if alt.exists():
+                file_path = alt
+        if not file_path.exists():
+            return f"Error: File '{path}' does not exist."
+        if not file_path.is_file():
+            return f"Error: '{path}' is not a file."
+        try:
+            lines = file_path.read_text(encoding="utf-8").splitlines()
+            if len(lines) > max_lines:
+                content = "\n".join(lines[:max_lines])
+                content += f"\n\n... (file truncated, showing {max_lines} of {len(lines)} lines)"
+            else:
+                content = "\n".join(lines)
+            return content
+        except Exception as e:
+            return f"Error reading file '{path}': {e}"
 
     @staticmethod
     async def web_search(query: str) -> str:
+        """Search the web via DuckDuckGo HTML and return up to 5 result snippets.
+
+        Args:
+            query: Search query string.
+
+        Returns:
+            str: Newline-separated result snippets.
+        """
         import httpx
         from bs4 import BeautifulSoup
 

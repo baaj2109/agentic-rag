@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 
 class Document(BaseModel):
+    """A raw document loaded from a source file, web page, or directory."""
     id: str = ""
     content: str
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -12,6 +13,7 @@ class Document(BaseModel):
 
 
 class Chunk(BaseModel):
+    """A text chunk produced by splitting a Document, with optional embedding."""
     id: str = ""
     content: str
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -20,12 +22,14 @@ class Chunk(BaseModel):
 
 
 class Query(BaseModel):
+    """A vector store search request."""
     text: str
     top_k: int = 5
     filters: dict[str, Any] | None = None
 
 
 class AgentState(BaseModel):
+    """The full state of the LangGraph agent at any point in the ReAct loop."""
     question: str
     messages: list[dict] = Field(default_factory=list)
     retrieved_chunks: list[Chunk] = Field(default_factory=list)

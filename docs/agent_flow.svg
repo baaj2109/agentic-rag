@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 720" font-family="system-ui, -apple-system, sans-serif" font-size="14">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10" fill="#555"/>
+    </marker>
+    <style>
+      .node { fill: #e8f0fe; stroke: #1a73e8; stroke-width: 2; rx: 8; ry: 8; }
+      .node-text { fill: #1a1a1a; font-size: 14px; }
+      .node-title { font-weight: bold; font-size: 15px; }
+      .diamond { fill: #fff3e0; stroke: #e65100; stroke-width: 2; }
+      .diamond-text { fill: #1a1a1a; font-size: 13px; }
+      .edge-label { fill: #555; font-size: 12px; }
+      .edge { stroke: #555; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .start-node { fill: #e8f5e9; stroke: #2e7d32; stroke-width: 2; rx: 20; ry: 20; }
+      .end-node { fill: #fce4ec; stroke: #c62828; stroke-width: 2; rx: 20; ry: 20; }
+    </style>
+  </defs>
+
+  <!-- Start -->
+  <ellipse cx="450" cy="40" rx="50" ry="22" class="start-node"/>
+  <text x="450" y="46" text-anchor="middle" class="node-text" font-weight="bold">Start</text>
+
+  <!-- Edge: Start → agent -->
+  <line x1="450" y1="62" x2="450" y2="90" class="edge"/>
+
+  <!-- agent node -->
+  <rect x="330" y="90" width="240" height="55" class="node"/>
+  <text x="450" y="112" text-anchor="middle" class="node-title">agent</text>
+  <text x="450" y="132" text-anchor="middle" class="node-text">_call_agent</text>
+
+  <!-- Edge: agent → route_agent -->
+  <line x1="450" y1="145" x2="450" y2="175" class="edge"/>
+
+  <!-- Route: _route -->
+  <polygon points="450,175 550,220 450,265 350,220" class="diamond"/>
+  <text x="450" y="216" text-anchor="middle" class="diamond-text">_route</text>
+  <text x="450" y="232" text-anchor="middle" class="diamond-text">tool_calls?</text>
+
+  <!-- Edge: Yes → execute_tool -->
+  <line x1="550" y1="220" x2="630" y2="220" class="edge"/>
+  <text x="590" y="215" text-anchor="middle" class="edge-label">Yes</text>
+
+  <!-- execute_tool node -->
+  <rect x="630" y="192" width="240" height="55" class="node"/>
+  <text x="750" y="214" text-anchor="middle" class="node-title">execute_tool</text>
+  <text x="750" y="234" text-anchor="middle" class="node-text">run tool → get result</text>
+
+  <!-- Edge: execute_tool → reflect -->
+  <line x1="750" y1="247" x2="750" y2="290" class="edge"/>
+
+  <!-- reflect node -->
+  <rect x="630" y="290" width="240" height="55" class="node"/>
+  <text x="750" y="312" text-anchor="middle" class="node-title">reflect</text>
+  <text x="750" y="332" text-anchor="middle" class="node-text">_verify_and_route</text>
+
+  <!-- Edge: reflect → route_reflect -->
+  <line x1="630" y1="317" x2="550" y2="317" class="edge"/>
+
+  <!-- Route: _route_after_reflect -->
+  <polygon points="450,272 550,317 450,362 350,317" class="diamond"/>
+  <text x="450" y="313" text-anchor="middle" class="diamond-text">_route_after_reflect</text>
+  <text x="450" y="329" text-anchor="middle" class="diamond-text">sufficient?</text>
+
+  <!-- Edge: No / retry → agent -->
+  <line x1="350" y1="317" x2="350" y2="117" class="edge"/>
+  <line x1="350" y1="117" x2="330" y2="117" class="edge"/>
+  <text x="290" y="220" text-anchor="middle" class="edge-label">No / retry</text>
+
+  <!-- Edge: No / finished → END (from route_agent) -->
+  <line x1="350" y1="265" x2="200" y2="350" class="edge"/>
+  <text x="270" y="340" text-anchor="middle" class="edge-label">No / finished</text>
+  <text x="270" y="354" text-anchor="middle" class="edge-label">/ max_steps=0</text>
+
+  <!-- Edge: Yes / finished → END (from route_reflect) -->
+  <line x1="550" y1="362" x2="700" y2="420" class="edge"/>
+  <text x="632" y="408" text-anchor="middle" class="edge-label">Yes / finished</text>
+
+  <!-- End -->
+  <ellipse cx="700" cy="460" rx="50" ry="22" class="end-node"/>
+  <text x="700" y="466" text-anchor="middle" class="node-text" font-weight="bold">END</text>
+
+  <!-- Edge: agent → END (direct) -->
+  <line x1="330" y1="117" x2="200" y2="350" class="edge" stroke-dasharray="5,3"/>
+
+  <!-- Legend -->
+  <rect x="30" y="480" width="840" height="220" fill="#fafafa" stroke="#ddd" rx="8"/>
+  <text x="50" y="505" font-size="15" font-weight="bold">Available Tools</text>
+  <text x="50" y="530" font-size="13">retrieve  —  Semantic search over indexed documents</text>
+  <text x="50" y="552" font-size="13">file_search  —  Regex file search using ripgrep</text>
+  <text x="50" y="574" font-size="13">read_file  —  Read full file contents</text>
+  <text x="50" y="596" font-size="13">list_files  —  List directory contents</text>
+  <text x="50" y="618" font-size="13">calculator  —  Evaluate math expressions</text>
+  <text x="50" y="640" font-size="13">web_search  —  Web search (blocked by --no-web-search)</text>
+  <text x="50" y="662" font-size="13">submit_answer  —  Final answer; triggers self-reflection</text>
+</svg>

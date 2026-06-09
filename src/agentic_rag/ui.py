@@ -17,6 +17,7 @@ st.title("Agentic RAG")
 
 
 def run_async(coro):
+    """Run an async coroutine synchronously (helper for Streamlit's sync execution model)."""
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     return loop.run_until_complete(coro)

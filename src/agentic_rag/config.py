@@ -3,6 +3,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """Application configuration loaded from .env file with Pydantic validation.
+
+    All fields can be overridden via environment variables or a .env file.
+    """
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -16,7 +20,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.1"
+    ollama_model: str = "gemma4:e2b-mlx"
 
     embedding_provider: str = "local"
     embedding_model: str = "all-MiniLM-L6-v2"
@@ -32,6 +36,8 @@ class Settings(BaseSettings):
     #file_search_path: str = "."
     file_search_path: str = "/Users/kehwaweng/Documents/ragflow"
     file_search_glob: str = "**/*"
+
+    dspy_enabled: bool = False
 
     api_host: str = "0.0.0.0"
     api_port: int = 8000

@@ -8,13 +8,16 @@
 使用者 → [CLI / API / Web UI]
                 │
                 ▼
-       ┌────────────────┐
-       │   ReAct Loop   │  ← LLM 自主決定每一步
-       │                │
+       ┌──────────────────────┐
+       │     ReAct Loop       │
+       │                      │
        │  agent ──→ execute_tool
-       │    ↑          │
-       │    └──────────┘
-       └────────────────┘
+       │    ↑           │     │
+       │    │           ▼     │
+       │    └──── reflect ◄───┘
+       │          │
+       │     SUFFICIENT? ──→ END
+       └──────────────────────┘
                 │
      ┌──────────┼──────────┐
      ▼          ▼          ▼
@@ -160,7 +163,7 @@ LLM 在每輪自主選擇工具：
 | `file_search` | 關鍵字搜尋檔案（ripgrep，條號/函式名/精確詞） |
 | `web_search` | 搜尋網路（本地資訊不足時） |
 | `calculator` | 數學計算 |
-| `final_answer` | 給出最終答案，結束循環 |
+| `submit_answer` | 給出最終答案，結束循環 |
 
 ## 多機器部署
 
@@ -215,6 +218,119 @@ uv sync
 # 多機器模式（需 PostgreSQL checkpoint）
 uv sync --group postgres
 ```
+
+## Self-Refinement（自省機制）
+
+Agent 在呼叫 `submit_answer` 後，會經過一層 **自省驗證**（Reflection）：
+
+1. **Graph-level reflection**：`reflect` node 使用 LLM 評估答案品質（SUFFICIENT / INSUFFICIENT）
+2. **Post-hoc reflection**：若 agent 用純文字回答（未呼叫 `submit_answer`），`query()` 會在結束前補做一次驗證
+3. **Retry loop**：被拒絕的答案會清空，注入 feedback system message，讓 agent 重新搜尋後改進
+
+啟動條件：`DSPY_ENABLED=false`（預設）時使用原始 LLMClient 進行驗證。
+
+---
+
+## DSPy Integration（Prompt 最佳化）
+
+> Phase 1-4 逐步導入中
+
+### 啟用 DSPy
+
+```env
+DSPY_ENABLED=true
+```
+
+啟用後，agent 的 LLM 呼叫和 reflection 皆透過 `dspy.LM` 進行，並可使用 DSPy 的 compiler 最佳化 prompts。
+
+### 模組結構
+
+```
+src/agentic_rag/
+└── dspy_module.py
+    ├── build_lm()              → 建立 dspy.LM（支援 Ollama / OpenAI）
+    ├── build_reflect_lm()      → 低溫度的 reflection LM
+    ├── DSPyAgentCaller         → Agent 推理模組（取代 LLMClient.generate）
+    ├── DSPyReflector           → Reflection 模組（附 retry 機制）
+    └── DSPyCompilationPipeline → Prompt 最佳化管線
+```
+
+### Compilation Pipeline（Phase 4）
+
+使用 `DSPyCompilationPipeline` 來最佳化 reflection 和 agent 的 prompts。
+
+#### 步驟
+
+**1. 收集訓練資料**
+
+```bash
+# 先執行多次 query，log 會自動記錄到檔案
+uv run agentic-rag query "問題1"
+uv run agentic-rag query "問題2"
+
+# 轉換為 DSPy 訓練格式
+uv run python3 -c "
+from agentic_rag.dspy_module import DSPyCompilationPipeline
+p = DSPyCompilationPipeline()
+p.collect_training_data('./logs/queries.jsonl', './logs/trainset.jsonl')
+"
+```
+
+**2. 執行 Compilation**
+
+```python
+from agentic_rag.dspy_module import DSPyCompilationPipeline
+import json
+
+p = DSPyCompilationPipeline()
+
+# 載入訓練資料
+trainset = []
+with open('./logs/trainset.jsonl') as f:
+    for line in f:
+        trainset.append(json.loads(line))
+
+# 最佳化 reflection 模組
+optimized = p.compile_reflect(trainset)
+
+# 儲存最佳化後的 prompts
+optimized.save('./optimized/')
+```
+
+**3. 評估**
+
+```bash
+uv run python3 -c "
+from agentic_rag.dspy_module import DSPyCompilationPipeline
+p = DSPyCompilationPipeline()
+metrics = p.evaluate(testset)
+print(f'Accuracy: {metrics[\"accuracy\"]:.2%}')
+"
+```
+
+**4. 切換到最佳化版本**
+
+```python
+# graph.py 內部使用方式
+if settings.dspy_enabled:
+    reflector = DSPyReflector()
+    # 可載入預先 compile 好的 module
+    reflector.load('./optimized/reflect_module.json')
+    ok, feedback = await reflector.call(question, answer, chunks)
+```
+
+### 訓練資料格式
+
+每筆記錄為 JSONL 格式：
+
+```jsonl
+{"question": "...", "answer": "...", "chunks": "...", "expected_verdict": "SUFFICIENT"}
+{"question": "...", "answer": "...", "chunks": "...", "expected_verdict": "INSUFFICIENT", "expected_feedback": "..."}
+```
+
+建議蒐集至少 20-30 筆人工標註的資料後再跑 compilation。
+
+---
 
 ## 技術棧
 
