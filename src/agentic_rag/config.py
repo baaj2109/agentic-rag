@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # === DSPy 開關 ===
     dspy_enabled: bool = False
 
+    # === Debug 模式 ===
+    debug: bool = False
+
     # === Langfuse 觀測（LLM 可觀測性） ===
     langfuse_enabled: bool = False
     langfuse_secret_key: str = ""
