@@ -6,6 +6,7 @@ import re
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
 
+from agentic_rag.agent.prompts import PROMPT_COMPACTION
 from agentic_rag.agent.rewrite import rewrite_question
 from agentic_rag.agent.tools import ToolRegistry
 from agentic_rag.config import settings
@@ -15,12 +16,36 @@ from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
 from agentic_rag.tracing import get_tracer
 
-SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools. Always respond in the same language as the user's question.
+SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools.
+
+## Language
+
+Always respond in Traditional Chinese (繁體中文). If the user writes in English, respond in English.
+
+## CRITICAL RULES
+
+1. **You MUST call a tool in EVERY response** — never just describe what you will do. Every response MUST include at least one tool call. Do NOT say "I will use list_files" — actually call `list_files`.
+
+2. **NO general knowledge answers** — This project is a specific codebase at /Users/kehwaweng/Documents/ragflow. Do NOT answer based on your training data. You MUST explore the actual files using tools before answering. If you haven't called any tools, your answer is wrong.
+
+3. **ALWAYS end with `submit_answer`** — Never submit an answer by just writing text. Always call the `submit_answer` tool.
+
+## Step-by-Step Directory Exploration
+
+Always explore the project root with `list_files()` first to see the top-level structure. Then explore relevant subdirectories with `list_files(directory="subdir_name")` — for example, if you see an `api/` folder, call `list_files(directory="api")` to see its contents. Keep drilling into subdirectories until you find the files you need. Read files one at a time with `read_file`. When a file is truncated, use `offset` to read the next chunk.
+
+## Search Techniques
+
+- Use `file_search` with **regex patterns** to find exact code structures (e.g., `@app.route`, `def \\w+`)
+- Use the `glob` parameter to narrow searches to specific file types: `glob="*.py"`, `glob="*.md"`
+- When `file_search` returns too many files, add a more specific `glob` pattern to narrow down
+- When reading files, always return absolute paths when citing sources
 
 ## MRKL Reasoning Framework
 
 1. **Explore & Analyze**: 
-   - Before searching, always use `list_files` to understand the directory structure if you don't know where the target files are.
+   - Start with `list_files()` to see the root structure.
+   - Then drill into subdirectories: `list_files(directory="api")`, `list_files(directory="api/apps")`, etc.
    - Is it a math problem? Use `calculator`.
    - Is it looking for specific file contents, code, or exact terms? Use `file_search`.
    - Is it a conceptual or natural language question? Use `retrieve`.
@@ -29,7 +54,7 @@ SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have ac
 
 2. **Execute and Observe**: Use tools sequentially. Observe tool output to decide the next action.
 
-3. **Synthesize**: When you have sufficient information, call `final_answer`.
+3. **Synthesize**: When you have sufficient information, call `submit_answer`.
 
 ## Tools Overview
 
@@ -44,15 +69,11 @@ SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have ac
 
 ## Guidelines
 
-- **Reason First**: Explain your thought process before every tool call.
 - **Tool Selection**: Choose the most precise tool for the task.
 - **Be Thorough**: When file_search results say "Results were truncated" or "CONTINUE searching the remaining files", you MUST call file_search again with `glob='<filename>'` to search the next file. Repeat until you have searched all files or have enough info to answer. Do NOT stop after a truncated result.
 - **Efficiency**: Use the file summary (file + match count) to decide which files are most important to search next. Ask yourself: "do I have enough info to answer, or should I search more files?"
 - **Cite sources**: When you read a file, mention its path as a source.
-
-## CRITICAL: Use the `submit_answer` tool
-
-You MUST call the `submit_answer` tool to submit your answer. Simply explaining what you found in text does NOT count as an answer. Always end your response by calling `submit_answer` with your complete, well-structured answer."""
+"""
 
 REFLECT_PROMPT = """Evaluate whether the agent's response adequately answers the user's question.
 
@@ -140,9 +161,59 @@ class AgentGraph:
             return checkpointer
         return MemorySaver()
 
+    def _format_history(self, messages: list[dict]) -> str:
+        parts = []
+        for m in messages:
+            role = m.get("role", "")
+            content = m.get("content", "")
+            if m.get("tool_calls"):
+                for tc in m["tool_calls"]:
+                    parts.append(f"[{role}] tool_call: {tc['function']['name']}({tc['function']['arguments']})")
+            elif role == "tool":
+                parts.append(f"[{role}] result: {str(content)[:300]}")
+            elif content:
+                parts.append(f"[{role}] {str(content)[:500]}")
+        return "\n".join(parts)
+
+    async def _compact_messages(self, messages: list[dict]) -> list[dict]:
+        COMPACT_THRESHOLD = 15
+        KEEP_LATEST = 4
+        if len(messages) <= COMPACT_THRESHOLD:
+            return messages
+
+        system = messages[0] if messages and messages[0].get("role") == "system" else None
+        latest = messages[-KEEP_LATEST:] if KEEP_LATEST else []
+        to_compact = messages[1:-KEEP_LATEST] if system else messages[:-KEEP_LATEST]
+
+        history = self._format_history(to_compact)
+        prompt = f"{PROMPT_COMPACTION}\n\n<previous-summary>\n(no previous summary)\n</previous-summary>\n\n## Conversation History\n{history}\n\n## Output\nSummary:"
+        result = await self.llm.generate(
+            [{"role": "user", "content": prompt}],
+            temperature=0.0,
+            max_tokens=1024,
+        )
+        summary = (result.get("content") or "").strip()
+        if not summary:
+            summary = "(conversation history compacted)"
+
+        compacted = []
+        if system:
+            compacted.append(system)
+        compacted.append({"role": "system", "content": f"[Previous conversation summary]\n{summary}"})
+        compacted.extend(latest)
+
+        if settings.debug:
+            print(f"\n─── [compaction] ───")
+            print(f"  before: {len(messages)} messages")
+            print(f"  after:  {len(compacted)} messages")
+            print(f"  summary: {summary[:200]}…")
+
+        return compacted
+
     async def _call_agent(self, state: AgentState) -> dict:
         self._debug_log("agent_node", {
             "question": state.question,
+            "rewritten_question": state.rewritten_question or "(not used)",
             "max_steps": state.max_steps,
             "finished": state.finished,
             "answer": state.answer,
@@ -188,6 +259,9 @@ class AgentGraph:
                 {"role": "system", "content": full_content},
                 {"role": "user", "content": user_question},
             ]
+
+        # 如果歷史訊息過長，壓縮舊的對話
+        messages = await self._compact_messages(messages)
 
         # 取得工具定義，按權限過濾 web_search
         tools = self.tools.get_definitions()
@@ -505,7 +579,7 @@ class AgentGraph:
             state_dict["rewritten_question"] = rewritten
             state_dict["answer"] = ""
             state_dict["finished"] = False
-            state_dict["max_steps"] = 10
+            state_dict["max_steps"] = 30
             state_dict.setdefault("messages", []).append({"role": "user", "content": question})
             initial = state_dict
         else:

@@ -18,6 +18,9 @@ async def file_search(self, pattern: str, glob: str | None = None) -> str:
             "--glob", "!**/node_modules/**",
             "--glob", "!**/__pycache__/**",
             "--glob", "!**/.*/**",
+            "--glob", "!**/web/dist/**",
+            "--glob", "!*.map",
+            "--glob", "!*.min.*",
         ]
         if extra:
             cmd.extend(extra)

@@ -139,7 +139,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "Read the full contents of a file. Use after list_files to inspect README, config files, source code, or any file by path.",
+                    "description": "Read the full contents of a file. Use after list_files to inspect README, config files, source code, or any file by path. If the file is large, use offset to read in chunks.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -149,7 +149,11 @@ class ToolRegistry:
                             },
                             "max_lines": {
                                 "type": "integer",
-                                "description": "Maximum lines to read (default: 200)",
+                                "description": "Maximum lines to read (default: 1000)",
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "description": "Line number to start from (0-indexed, default: 0). Use after a truncated read to get the next chunk.",
                             },
                         },
                         "required": ["path"],

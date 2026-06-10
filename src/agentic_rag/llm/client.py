@@ -10,6 +10,11 @@ from agentic_rag.config import settings
 from agentic_rag.tracing import get_tracer
 
 
+def _debug_log(msg:str):
+    if not settings.debug:
+        return
+    print(f"[DEBUG] {msg}")
+
 class LLMClient:
     """Unified LLM client that abstracts OpenAI, Anthropic, and Ollama providers.
 
@@ -28,13 +33,17 @@ class LLMClient:
         Returns:
             OpenAI | AsyncAnthropic: Provider client
         """
+        _debug_log(f"Using LLM provider: {self.provider}")
         if self.provider == "openai":
+            _debug_log(f"OpenAI API key: {settings.openai_api_key}")
             return OpenAI(api_key=settings.openai_api_key)
         if self.provider == "anthropic":
             from anthropic import AsyncAnthropic
+            _debug_log(f"Anthropic API key: {settings.anthropic_api_key}")
             return AsyncAnthropic(api_key=settings.anthropic_api_key)
         if self.provider == "ollama":
             # Ollama 提供相容 OpenAI 的 API 端點
+            _debug_log(f"Ollama API key: ollama")
             return OpenAI(base_url=f"{settings.ollama_base_url}/v1", api_key="ollama")
         raise ValueError(f"Unsupported LLM provider: {self.provider}")
 

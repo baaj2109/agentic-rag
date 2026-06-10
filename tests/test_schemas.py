@@ -51,7 +51,7 @@ def test_agent_state_defaults():
     assert s.retrieved_chunks == []
     assert s.answer == ""
     assert s.finished is False
-    assert s.max_steps == 10
+    assert s.max_steps == 30
 
 
 def test_agent_state_custom():

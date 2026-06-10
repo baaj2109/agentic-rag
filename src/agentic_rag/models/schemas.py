@@ -37,5 +37,5 @@ class AgentState(BaseModel):
     retrieved_chunks: list[Chunk] = Field(default_factory=list)
     answer: str = ""
     finished: bool = False
-    max_steps: int = 10
+    max_steps: int = 30
     allow_web_search: bool = True

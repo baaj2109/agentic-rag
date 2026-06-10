@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     )
 
     # === LLM 設定 ===
-    llm_provider: str = "openai"         # openai / anthropic / ollama
+    llm_provider: str = "ollama"         # openai / anthropic / ollama
     llm_model: str = "gpt-4o"
 
     openai_api_key: str = ""
@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # Ollama（本地 LLM）
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "gemma4:e2b-mlx"
+    ollama_model: str = "gemma4:12b-mlx"
 
     # === 向量嵌入設定 ===
     embedding_provider: str = "local"    # local / openai / ollama
