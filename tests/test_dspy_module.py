@@ -26,11 +26,13 @@ class TestBuildLM:
 class TestDSPyReflector:
     async def test_sufficient_answer(self):
         r = DSPyReflector()
+        r.lm = lambda prompt, **kwargs: ["SUFFICIENT"]
         ok, fb = await r.call("What is 2+2?", "4", "")
         assert ok is True
 
     async def test_insufficient_empty_answer(self):
         r = DSPyReflector()
+        r.lm = lambda prompt, **kwargs: ["INSUFFICIENT - The answer is empty"]
         ok, fb = await r.call("What is 2+2?", "", "")
         assert ok is False
         assert len(fb) > 0
