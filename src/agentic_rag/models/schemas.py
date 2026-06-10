@@ -32,7 +32,6 @@ class AgentState(BaseModel):
     """The full state of the LangGraph agent at any point in the ReAct loop."""
 
     question: str
-    rewritten_question: str = ""
     messages: list[dict] = Field(default_factory=list)
     retrieved_chunks: list[Chunk] = Field(default_factory=list)
     answer: str = ""
