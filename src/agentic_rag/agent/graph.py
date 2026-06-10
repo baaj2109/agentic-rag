@@ -6,6 +6,7 @@ import re
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
 
+from agentic_rag.agent.rewrite import rewrite_question
 from agentic_rag.agent.tools import ToolRegistry
 from agentic_rag.config import settings
 from agentic_rag.dspy_module import DSPyAgentCaller, DSPyReflector
@@ -182,9 +183,10 @@ class AgentGraph:
             if search_instruction:
                 full_content += f"\n\n{search_instruction}"
 
+            user_question = state.rewritten_question or state.question
             messages = [
                 {"role": "system", "content": full_content},
-                {"role": "user", "content": state.question},
+                {"role": "user", "content": user_question},
             ]
 
         # 取得工具定義，按權限過濾 web_search
@@ -483,7 +485,10 @@ class AgentGraph:
             metadata={"thread_id": thread_id, "allow_web_search": allow_web_search},
         )
 
-        initial = AgentState(question=question, allow_web_search=allow_web_search)
+        # 問題改寫：提升語意搜尋與 LLM 理解的效果
+        rewritten = await rewrite_question(question, llm=self.llm)
+
+        initial = AgentState(question=question, rewritten_question=rewritten, allow_web_search=allow_web_search)
         config = {
             "configurable": {"thread_id": thread_id},
             "recursion_limit": 50,  # LangGraph 最大遞迴次數，防止無限迴圈
