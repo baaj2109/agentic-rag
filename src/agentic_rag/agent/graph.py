@@ -15,7 +15,7 @@ from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
 from agentic_rag.tracing import get_tracer
 
-SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools.
+SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools. Always respond in the same language as the user's question.
 
 ## MRKL Reasoning Framework
 
@@ -487,11 +487,30 @@ class AgentGraph:
 
         rewritten = await rewrite_question(question, llm=self.llm)
 
-        initial = AgentState(question=question, rewritten_question=rewritten, allow_web_search=allow_web_search)
         config = {
             "configurable": {"thread_id": thread_id},
             "recursion_limit": 50,  # LangGraph 最大遞迴次數，防止無限迴圈
         }
+
+        # 嘗試從 checkpoint 恢復既有對話，否則建立新 state
+        try:
+            snapshot = await self._graph.aget_state(config)
+            resume = snapshot and snapshot.values
+        except Exception:
+            resume = None
+
+        if resume:
+            state_dict = dict(snapshot.values)
+            state_dict["question"] = question
+            state_dict["rewritten_question"] = rewritten
+            state_dict["answer"] = ""
+            state_dict["finished"] = False
+            state_dict["max_steps"] = 10
+            state_dict.setdefault("messages", []).append({"role": "user", "content": question})
+            initial = state_dict
+        else:
+            initial = AgentState(question=question, rewritten_question=rewritten, allow_web_search=allow_web_search).model_dump()
+
         final = await self._graph.ainvoke(initial, config)
 
         state = AgentState(**final)
