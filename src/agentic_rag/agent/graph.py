@@ -90,19 +90,6 @@ class AgentGraph:
         self._tracer = get_tracer()
         self._current_trace = None  # Langfuse trace for the current query
 
-    def _debug_log(self, node: str, input_data, output_data):
-        if not settings.debug:
-            return
-        print(f"\n─── [{node}] ───")
-        if isinstance(input_data, dict):
-            for k, v in input_data.items():
-                s = str(v)
-                print(f"  in.{k} = {s[:200]}{'…' if len(s) > 200 else ''}")
-        if isinstance(output_data, dict):
-            for k, v in output_data.items():
-                s = str(v)
-                print(f"  out.{k} = {s[:200]}{'…' if len(s) > 200 else ''}")
-
     def _build_graph(self) -> StateGraph:
         """Construct the LangGraph state machine with agent → tool → reflect edges.
 
@@ -140,14 +127,17 @@ class AgentGraph:
         return MemorySaver()
 
     async def _call_agent(self, state: AgentState) -> dict:
-        self._debug_log("agent_node", {
-            "question": state.question,
-            "max_steps": state.max_steps,
-            "finished": state.finished,
-            "answer": state.answer,
-            "msg_count": len(state.messages),
-            "last_msg_role": state.messages[-1].get("role") if state.messages else None,
-        }, {})
+        """Invoke the LLM (or DSPy agent) with the current message list and tools.
+
+        On the first call (empty messages) builds a system prompt enriched with
+        knowledge-base status and web-search availability.
+
+        Args:
+            state: Current agent state.
+
+        Returns:
+            dict: Updated ``messages`` list with the new assistant message.
+        """
         messages = list(state.messages)
 
         if not messages:
@@ -211,10 +201,6 @@ class AgentGraph:
                 },
             )
 
-        self._debug_log("agent_node", {}, {
-            "content_preview": result.get("content", "")[:200],
-            "tool_calls": [t["function"]["name"] for t in result.get("tool_calls", [])],
-        })
         return {"messages": messages + [result]}
 
     def _route(self, state: AgentState) -> str:
@@ -258,18 +244,23 @@ class AgentGraph:
         return "agent"
 
     async def _reflect(self, state: AgentState) -> dict:
-        self._debug_log("reflect", {"answer": state.answer, "finished": state.finished}, {})
+        """Entry point for the reflect node — only acts when ``submit_answer`` was just called.
+
+        Args:
+            state: Current agent state (must have ``finished=True`` and an ``answer``).
+
+        Returns:
+            dict: Updated state with acceptance or rejection of the answer.
+        """
+        # 只有當 agent 提交了答案才做反思
         if not (state.finished and state.answer):
-            self._debug_log("reflect", {}, {"skipped": "no answer"})
             return {}
+        # 確保最後一步確實是 submit_answer 工具呼叫，而非其他方式
         if not self._last_tool_was(state, "submit_answer"):
-            self._debug_log("reflect", {}, {"skipped": "last tool not submit_answer"})
             return {}
-        result = await self._verify_and_route(
+        return await self._verify_and_route(
             state, state.answer, state.question,
         )
-        self._debug_log("reflect", {}, result)
-        return result
 
     async def _verify_and_route(
         self, state: AgentState, candidate_answer: str, question: str,
@@ -378,24 +369,42 @@ class AgentGraph:
         return False
 
     async def _execute_tool(self, state: AgentState) -> dict:
+        """Run the first tool call in the last message and return the result.
+
+        Special-cases:
+        * ``submit_answer`` — marks the state as finished.
+        * ``web_search`` when disallowed — returns a polite refusal instead.
+
+        Args:
+            state: Current agent state (last message must contain tool_calls).
+
+        Returns:
+            dict: Updated state with tool result appended.
+        """
         last = state.messages[-1]
         tool_calls = last.get("tool_calls", [])
+        
+        # 目前只支援單一工具呼叫
+        # 原因：DSPy 文字解析只能抓一個 tool call；ReAct 順序執行更適合反思流程
         tc = tool_calls[0]
         fn = tc["function"]
         name = fn["name"]
-        self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "max_steps": state.max_steps}, {})
         try:
+            # 解析工具參數 JSON，若失敗則給空 dict，讓工具用預設值
             arguments = json.loads(fn["arguments"])
         except json.JSONDecodeError:
             arguments = {}
 
+        # submit_answer 是結束訊號，不執行任何工具
         if name == "submit_answer":
-            result = {"answer": arguments.get("answer", ""), "finished": True}
-            self._debug_log("execute_tool", {}, result)
-            return result
+            return {
+                "answer": arguments.get("answer", ""),
+                "finished": True,
+            }
 
+        # web_search 同時被禁用時直接擋掉
         if name == "web_search" and not state.allow_web_search:
-            result = {
+            return {
                 "messages": list(state.messages) + [{
                     "role": "tool",
                     "tool_call_id": tc["id"],
@@ -403,8 +412,6 @@ class AgentGraph:
                     "name": "web_search",
                 }],
             }
-            self._debug_log("execute_tool", {}, result)
-            return result
 
         # 實際執行工具
         output = await self.tools.execute(name, arguments)
@@ -433,13 +440,11 @@ class AgentGraph:
                 if chunk not in updated_chunks:
                     updated_chunks.append(chunk)
 
-        result = {
+        return {
             "messages": new_messages,
             "retrieved_chunks": updated_chunks,
             "max_steps": state.max_steps - 1,
         }
-        self._debug_log("execute_tool", {}, {"tool": name, "output_len": len(output), **result})
-        return result
 
     def _chunks_from_output(self, output: str) -> list:
         """Parse the formatted retrieve output back into Chunk objects.
