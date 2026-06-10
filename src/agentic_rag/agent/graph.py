@@ -12,6 +12,7 @@ from agentic_rag.dspy_module import DSPyAgentCaller, DSPyReflector
 from agentic_rag.llm.client import LLMClient
 from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
+from agentic_rag.tracing import get_tracer
 
 SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools.
 
@@ -86,6 +87,8 @@ class AgentGraph:
         self.llm = LLMClient()
         self.tools = ToolRegistry(vector_store=self.store)
         self._graph = self._build_graph()
+        self._tracer = get_tracer()
+        self._current_trace = None  # Langfuse trace for the current query
 
     def _build_graph(self) -> StateGraph:
         """Construct the LangGraph state machine with agent → tool → reflect edges.
@@ -185,6 +188,18 @@ class AgentGraph:
             result = await caller.call(messages, tools)
         else:
             result = await self.llm.generate(messages, tools=tools)
+
+        # 紀錄 Langfuse span：agent 思考步驟
+        if self._current_trace:
+            tc_info = result.get("tool_calls")
+            self._current_trace.span(
+                "agent_think",
+                input={"messages_count": len(messages)},
+                output={
+                    "content_preview": result.get("content", "")[:200],
+                    "tool_calls": [t["function"]["name"] for t in tc_info] if tc_info else None,
+                },
+            )
 
         return {"messages": messages + [result]}
 
@@ -293,6 +308,14 @@ class AgentGraph:
             )
             content = result.get("content", "")
 
+        # 紀錄 Langfuse span：反思驗證
+        if self._current_trace:
+            self._current_trace.span(
+                "reflect",
+                input={"question": question},
+                output={"verdict": "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"},
+            )
+
         # 檢查 LLM 是否認為答案足夠（只取前 60 字元，忽略後面可能有的解釋）
         if "SUFFICIENT" in content.upper()[:60]:
             return {"answer": candidate_answer, "finished": True}
@@ -393,6 +416,14 @@ class AgentGraph:
         # 實際執行工具
         output = await self.tools.execute(name, arguments)
         
+        # 紀錄 Langfuse span：工具執行
+        if self._current_trace:
+            self._current_trace.span(
+                f"tool_{name}",
+                input={"arguments": arguments},
+                output={"result_preview": output[:300]},
+            )
+
         new_messages = list(state.messages)
         new_messages.append({
             "role": "tool",
@@ -450,6 +481,13 @@ class AgentGraph:
         Returns:
             AgentState: Final state including the answer and trace data.
         """
+        # 建立 Langfuse trace 追蹤整次 agent 執行
+        self._current_trace = self._tracer.start_trace(
+            "agent_query",
+            input=question,
+            metadata={"thread_id": thread_id, "allow_web_search": allow_web_search},
+        )
+
         initial = AgentState(question=question, allow_web_search=allow_web_search)
         config = {
             "configurable": {"thread_id": thread_id},
@@ -477,6 +515,12 @@ class AgentGraph:
             if result.get("finished"):
                 state.answer = result.get("answer", state.answer)
                 state.finished = True
+
+        # 結束 Langfuse trace
+        if self._current_trace:
+            self._current_trace.end(output=state.answer)
+            self._current_trace = None
+        await self._tracer.ashutdown()
 
         return state
 

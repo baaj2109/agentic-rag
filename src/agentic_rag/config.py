@@ -11,6 +11,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        env_prefix="",
     )
 
     # === LLM 設定 ===
@@ -45,6 +46,13 @@ class Settings(BaseSettings):
 
     # === DSPy 開關 ===
     dspy_enabled: bool = False
+
+    # === Langfuse 觀測（LLM 可觀測性） ===
+    langfuse_enabled: bool = False
+    langfuse_secret_key: str = ""
+    langfuse_public_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_base_url: str = ""  # 從 LANGFUSE_BASE_URL 讀取（與 Langfuse SDK 相容）
 
     # === API 伺服器 ===
     api_host: str = "0.0.0.0"

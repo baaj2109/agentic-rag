@@ -299,15 +299,14 @@ class DSPyReflector:
             if not content:
                 continue
 
-            # 判斷是否充分回答
-            if "SUFFICIENT" in content:
+            # 判斷是否充分回答（需精確匹配，避免 INSUFFICIENT 誤判為 SUFFICIENT）
+            if content == "SUFFICIENT" or content.startswith("SUFFICIENT:"):
                 return True, ""
 
             # 解析 INSUFFICIENT 後的具體原因
             for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
-                idx = content.find(prefix.upper())
-                if idx >= 0:
-                    feedback = content[idx + len(prefix):].strip()
+                if content.startswith(prefix.upper()):
+                    feedback = content[len(prefix.upper()):].strip()
                     if len(feedback) > 3:
                         return False, feedback
                     break

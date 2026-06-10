@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 from functools import cache
 from typing import Any
 
 from openai import AsyncOpenAI as OpenAI
 
 from agentic_rag.config import settings
+from agentic_rag.tracing import get_tracer
 
 
 class LLMClient:
@@ -18,6 +20,7 @@ class LLMClient:
         self.provider = settings.llm_provider
         self.model = settings.ollama_model if self.provider == "ollama" else settings.llm_model
         self._client = self._build_client()
+        self._tracer = get_tracer()
 
     def _build_client(self):
         """Return the provider-specific API client instance.
@@ -62,25 +65,49 @@ class LLMClient:
         if tools:
             kwargs["tools"] = tools
 
+        start = time.time()
         # Anthropic 有獨立處理路徑（system prompt 分開傳）
         if self.provider == "anthropic":
-            return await self._generate_anthropic(**kwargs)
+            result = await self._generate_anthropic(**kwargs)
+        else:
+            # OpenAI / Ollama 走同一套 API
+            resp = await self._client.chat.completions.create(**kwargs)
+            msg = resp.choices[0].message
 
-        # OpenAI / Ollama 走同一套 API
-        resp = await self._client.chat.completions.create(**kwargs)
-        msg = resp.choices[0].message
-
-        result = {"role": "assistant", "content": msg.content or ""}
-        # 如果有 tool_calls 就一併回傳
-        if msg.tool_calls:
-            result["tool_calls"] = [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+            result = {"role": "assistant", "content": msg.content or ""}
+            # 如果有 tool_calls 就一併回傳
+            # 如果有 token usage 資訊也記錄
+            usage = None
+            if resp.usage:
+                usage = {
+                    "input": resp.usage.prompt_tokens,
+                    "output": resp.usage.completion_tokens,
                 }
-                for tc in msg.tool_calls
-            ]
+            if msg.tool_calls:
+                result["tool_calls"] = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                    }
+                    for tc in msg.tool_calls
+                ]
+
+        # 紀錄 Langfuse LLM generation
+        trace = self._tracer.start_trace(
+            "llm_call", input=messages, metadata={"provider": self.provider},
+        )
+        if trace:
+            trace.generation(
+                name="chat_completion",
+                model=self.model,
+                input={"messages": messages, "tools": tools},
+                output=result,
+                usage=usage,
+                metadata={"latency_ms": int((time.time() - start) * 1000)},
+            )
+            trace.end()
+
         return result
 
     async def _generate_anthropic(self, **kwargs) -> dict:
@@ -123,6 +150,7 @@ class EmbeddingClient:
         self.provider = settings.embedding_provider
         self.model = settings.embedding_model
         self._client = self._build_client()
+        self._tracer = get_tracer()
 
     def _build_client(self):
         """Return the provider-specific API client instance.
@@ -151,11 +179,29 @@ class EmbeddingClient:
         Returns:
             list of float vectors, one per input text.
         """
+        start = time.time()
         if self.provider == "local":
-            return await self._embed_local(texts)
-        # OpenAI / Ollama 走 API 嵌入
-        resp = await self._client.embeddings.create(model=self.model, input=texts)
-        return [d.embedding for d in resp.data]
+            vectors = await self._embed_local(texts)
+        else:
+            # OpenAI / Ollama 走 API 嵌入
+            resp = await self._client.embeddings.create(model=self.model, input=texts)
+            vectors = [d.embedding for d in resp.data]
+
+        # 紀錄 Langfuse embedding generation
+        trace = self._tracer.start_trace(
+            "embedding", input=texts, metadata={"provider": self.provider},
+        )
+        if trace:
+            trace.generation(
+                name="text_embedding",
+                model=self.model,
+                input={"texts": texts},
+                output={"dimension": len(vectors[0]) if vectors else 0, "count": len(vectors)},
+                metadata={"latency_ms": int((time.time() - start) * 1000)},
+            )
+            trace.end()
+
+        return vectors
 
     @staticmethod
     @cache
