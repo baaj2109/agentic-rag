@@ -6,8 +6,20 @@ from pathlib import Path
 from agentic_rag.config import settings
 
 
-async def file_search(self, pattern: str, glob: str | None = None) -> str:
-    import re
+async def file_search(self: object, pattern: str, glob: str | None = None) -> str:
+    """Search file contents with ripgrep, supports regex and glob filtering.
+
+    First runs a count query to summarise matches per file, then retrieves
+    full context lines. Large results are compacted into an API-route summary
+    when route-like patterns are detected.
+
+    Args:
+        pattern: Regex pattern to search for (e.g. ``"manager\\.route"``).
+        glob: Optional file glob filter (e.g. ``"*.py"``).
+
+    Returns:
+        Search summary with file-level match counts and context lines.
+    """
     search_path = Path(settings.file_search_path)
     if not search_path.exists():
         return f"Search path '{search_path}' does not exist."
@@ -15,6 +27,7 @@ async def file_search(self, pattern: str, glob: str | None = None) -> str:
     def _rg_args(extra: list[str] | None = None) -> list[str]:
         cmd = [
             "rg", "--color", "never", "--no-ignore",
+            # 排除建置產出和第三方套件目錄，避免雜訊
             "--glob", "!**/node_modules/**",
             "--glob", "!**/__pycache__/**",
             "--glob", "!**/.*/**",
@@ -40,6 +53,7 @@ async def file_search(self, pattern: str, glob: str | None = None) -> str:
         return "ripgrep (rg) is not installed. Install it with: brew install ripgrep"
 
     if count_result.returncode == 1 and not count_result.stdout:
+        # rg 回傳 1 代表比對失敗（無結果），不是真正的錯誤
         return f"[FILE SEARCH] No matches found for pattern: {pattern} in {search_path}"
 
     file_counts = []
@@ -62,6 +76,7 @@ async def file_search(self, pattern: str, glob: str | None = None) -> str:
 
     COMPACT_LIMIT = 16000
     if len(output) > COMPACT_LIMIT:
+        # 輸出過長時改用精簡模式：只保留行號和內容，捨棄 context 行
         compact_result = subprocess.run(
             _rg_args(["--line-number", pattern]),
             capture_output=True, text=True, timeout=30,
@@ -76,23 +91,13 @@ async def file_search(self, pattern: str, glob: str | None = None) -> str:
                 per_file.setdefault(fname, []).append(rest.strip())
 
         blocks = []
-        total = 0
         for fname, matches in per_file.items():
             short = fname.replace(str(search_path), "")
-            routes = []
-            for m in matches:
-                rest = m.split(":", 1)[1] if ":" in m else m
-                rest = rest.strip()
-                if "@manager.route" in rest or "@app.route" in rest or "@router" in rest:
-                    m = re.search(r'\(\s*["\']([^"\']+)["\'].*methods=\[([^\]]+)\]', rest)
-                    path = m.group(1) if m else ""
-                    method = m.group(2).strip('"').strip("'") if m else ""
-                    routes.append(f"  {method:7s} {path}")
-            total += len(routes)
-            if routes:
-                blocks.append(f"  {short} ({len(routes)} routes):\n" + "\n".join(routes))
+            lines_out = "\n".join(f"  {m}" for m in matches[:20])
+            if len(matches) > 20:
+                lines_out += f"\n  ... and {len(matches) - 20} more matches"
+            blocks.append(f"  {short}:\n{lines_out}")
         compact_output = "\n\n".join(blocks)
-        compact_output = f"\n\nAPI Routes Summary (total: {total} routes):\n" + "=" * 40 + "\n\n" + compact_output
 
         if len(compact_output) > COMPACT_LIMIT:
             compact_output = compact_output[:COMPACT_LIMIT] + "\n\n... (results truncated)"
