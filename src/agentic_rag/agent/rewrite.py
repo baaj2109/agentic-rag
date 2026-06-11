@@ -39,28 +39,15 @@ async def rewrite_question(question: str, llm: LLMClient | None = None, **kwargs
     if not rewritten:
         rewritten = question
 
-    if result.usage:
-        usage = {
-            "input": result.usage.prompt_tokens,
-            "output": result.usage.completion_tokens,
-        }
-
     if settings.debug:
         print(f"  out.rewritten = {rewritten[:200]}")
 
-            # 紀錄 Langfuse LLM generation
-    trace = get_tracer().start_trace(
-        "rewrite", input=question, metadata=kwargs,
+    # 紀錄重寫步驟，不重複記錄 generation 以免 token 計費加倍
+    tracer = get_tracer()
+    trace = tracer.start_trace(
+        "rewrite_question", input=question, metadata=kwargs,
     )
     if trace:
-        trace.generation(
-            name="chat_completion",
-            model=kwargs.get("model",""),
-            input={"question": question},
-            output=rewritten,
-            usage=usage,
-            metadata={"latency_ms": int((time.time() - start) * 1000)},
-        )
-        trace.end()
+        trace.end(output=rewritten)
 
     return rewritten

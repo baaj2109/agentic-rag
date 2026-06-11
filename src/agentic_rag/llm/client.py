@@ -107,6 +107,9 @@ class LLMClient:
                     for tc in msg.tool_calls
                 ]
 
+        if usage:
+            result["usage"] = usage
+
         # 紀錄 Langfuse LLM generation
         trace = self._tracer.start_trace(
             "llm_call", input=messages, metadata={"provider": self.provider},
