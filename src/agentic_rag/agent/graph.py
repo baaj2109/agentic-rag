@@ -125,6 +125,13 @@ class AgentGraph:
         self._current_trace = None  # Langfuse trace for the current query
 
     def _debug_log(self, node: str, input_data, output_data):
+        """Log node execution details if debug mode is enabled.
+
+        Args:
+            node: Name of the graph node.
+            input_data: Data passed into the node.
+            output_data: Data returned from the node.
+        """
         if not settings.debug:
             return
         print(f"\n─── [{node}] ───")
@@ -178,6 +185,14 @@ class AgentGraph:
         return MemorySaver()
 
     def _format_history(self, messages: list[dict]) -> str:
+        """Format a list of chat messages into a readable string for compaction.
+
+        Args:
+            messages: List of message dictionaries.
+
+        Returns:
+            str: Formatted history string.
+        """
         parts = []
         for m in messages:
             role = m.get("role", "")
@@ -192,6 +207,14 @@ class AgentGraph:
         return "\n".join(parts)
 
     async def _compact_messages(self, messages: list[dict]) -> list[dict]:
+        """Summarize old messages to keep the context window manageable.
+
+        Args:
+            messages: Full list of messages.
+
+        Returns:
+            list[dict]: Compacted list of messages with a summary.
+        """
         COMPACT_THRESHOLD = 15
         KEEP_LATEST = 4
         if len(messages) <= COMPACT_THRESHOLD:
@@ -227,6 +250,14 @@ class AgentGraph:
         return compacted
 
     async def _call_agent(self, state: AgentState) -> dict:
+        """Agent node: decides the next action based on current state.
+
+        Args:
+            state: Current agent state.
+
+        Returns:
+            dict: Updated state with the assistant's response.
+        """
         self._debug_log("agent_node", {
             "question": state.question,
             "rewritten_question": state.rewritten_question or "(not used)",
@@ -359,6 +390,14 @@ class AgentGraph:
         return "agent"
 
     async def _reflect(self, state: AgentState) -> dict:
+        """Reflect node: evaluates answer sufficiency and provides feedback.
+
+        Args:
+            state: Current agent state.
+
+        Returns:
+            dict: Updated state with acceptance or rejection feedback.
+        """
         self._debug_log("reflect", {"answer": state.answer, "finished": state.finished}, {})
         # Path 1: answer submitted via submit_answer tool → verify it
         if state.finished and state.answer:
@@ -488,6 +527,14 @@ class AgentGraph:
         return False
 
     async def _execute_tool(self, state: AgentState) -> dict:
+        """Tool execution node: runs the selected tool.
+
+        Args:
+            state: Current agent state.
+
+        Returns:
+            dict: Updated state with tool output and message.
+        """
         last = state.messages[-1]
         tool_calls = last.get("tool_calls", [])
         tc = tool_calls[0]
@@ -587,13 +634,14 @@ class AgentGraph:
             AgentState: Final state including the answer and trace data.
         """
         # 建立 Langfuse trace 追蹤整次 agent 執行
+        metadata = {"thread_id": thread_id, "allow_web_search": allow_web_search}
         self._current_trace = self._tracer.start_trace(
             "agent_query",
             input=question,
-            metadata={"thread_id": thread_id, "allow_web_search": allow_web_search},
+            metadata=metadata,
         )
 
-        rewritten = await rewrite_question(question, llm=self.llm)
+        rewritten = await rewrite_question(question, self.llm, metadata)
 
         config = {
             "configurable": {"thread_id": thread_id},

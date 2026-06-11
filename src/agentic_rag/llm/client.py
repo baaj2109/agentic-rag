@@ -10,7 +10,12 @@ from agentic_rag.config import settings
 from agentic_rag.tracing import get_tracer
 
 
-def _debug_log(msg:str):
+def _debug_log(msg: str):
+    """Log a debug message to the console if debug mode is enabled.
+
+    Args:
+        msg: The message to log.
+    """
     if not settings.debug:
         return
     print(f"[DEBUG] {msg}")

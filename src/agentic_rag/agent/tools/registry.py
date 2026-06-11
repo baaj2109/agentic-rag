@@ -11,7 +11,18 @@ from agentic_rag.storage.vector_store import VectorStore
 
 
 class ToolRegistry:
+    """Registry and executor for agent tools.
+
+    Maps tool names to their implementations and provides OpenAI-formatted
+    function definitions for the LLM.
+    """
+
     def __init__(self, vector_store: VectorStore | None = None):
+        """Initialize the registry with tools and their dependencies.
+
+        Args:
+            vector_store: Optional vector store instance. Defaults to a new VectorStore.
+        """
         self.store = vector_store or VectorStore()
         self.embeddings = EmbeddingClient()
         self._tools: dict[str, Any] = {
@@ -24,6 +35,11 @@ class ToolRegistry:
         }
 
     def get_definitions(self) -> list[dict]:
+        """Return the OpenAI function calling definitions for all registered tools.
+
+        Returns:
+            list[dict]: Tool definitions for the LLM.
+        """
         return [
             {
                 "type": "function",
@@ -163,6 +179,15 @@ class ToolRegistry:
         ]
 
     async def execute(self, name: str, arguments: dict[str, Any]) -> str:
+        """Execute a tool by name with the given arguments.
+
+        Args:
+            name: The name of the tool to execute.
+            arguments: Dictionary of keyword arguments for the tool.
+
+        Returns:
+            str: The output of the tool execution, or an error message.
+        """
         fn = self._tools.get(name)
         if not fn:
             return f"Error: unknown tool '{name}'"

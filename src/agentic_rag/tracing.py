@@ -17,6 +17,11 @@ class TracingClient:
         self._observations: list = []  # 嵌套的 observation 堆疊
 
     def _ensure(self):
+        """Lazy-initialize the Langfuse client if enabled.
+
+        Returns:
+            Langfuse | None: The initialized client or None if disabled.
+        """
         if self._client is None and settings.langfuse_enabled:
             from langfuse import Langfuse
             host = settings.langfuse_base_url or settings.langfuse_host
@@ -63,7 +68,21 @@ class TracingClient:
         usage_details: dict | None = None,
         metadata: dict | None = None,
     ) -> LangfuseObs | None:
-        """在 parent observation 下建立一個子 observation。"""
+        """Create a child observation under a parent.
+
+        Args:
+            parent: Parent observation handle.
+            name: Name of the child observation.
+            as_type: Type of observation ("span" or "generation").
+            input: Input data.
+            output: Output data (if provided, ends the observation immediately).
+            model: Model name (for generations).
+            usage_details: Token usage (for generations).
+            metadata: Additional metadata.
+
+        Returns:
+            LangfuseObs | None: Child observation handle, or None if output was provided.
+        """
         if parent is None:
             return None
         kwargs: dict = {
@@ -148,4 +167,9 @@ _TRACER = TracingClient()
 
 
 def get_tracer() -> TracingClient:
+    """Return the global TracingClient instance.
+
+    Returns:
+        TracingClient: The shared tracer.
+    """
     return _TRACER
