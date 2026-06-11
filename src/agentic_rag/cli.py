@@ -110,6 +110,9 @@ def chat():
         question = Prompt.ask("\n[bold cyan]You[/bold cyan]")
         if question.lower() in ("exit", "quit"):
             break
+        if not question.strip():
+            console.print("[red]Please enter a question[/red]")
+            continue
 
         with console.status("[bold green]Thinking..."):
             result = asyncio.run(graph.query(question, thread_id=thread_id))
