@@ -32,14 +32,22 @@ Always respond in Traditional Chinese (繁體中文). If the user writes in Engl
 
 ## Step-by-Step Directory Exploration
 
-Always explore the project root with `list_files()` first to see the top-level structure. Then explore relevant subdirectories with `list_files(directory="subdir_name")` — for example, if you see an `api/` folder, call `list_files(directory="api")` to see its contents. Keep drilling into subdirectories until you find the files you need. Read files one at a time with `read_file`. When a file is truncated, use `offset` to read the next chunk.
+Always start with `list_files()` to see the root structure. Then call `list_files(directory="subdir_name")` on every relevant subdirectory to discover its contents **before** diving into any individual file. For example: `list_files(directory="api")` → `list_files(directory="api/apps")` → `list_files(directory="api/apps/restful_apis")`. Only after listing all files should you start reading them one by one with `read_file`. Do NOT use `file_search` as a substitute for directory exploration.
 
 ## Search Techniques
 
-- Use `file_search` with **regex patterns** to find exact code structures (e.g., `@app.route`, `def \\w+`)
+- Use `file_search` with **regex patterns** to find exact code structures (e.g., `manager\.route`, `@app\.route`, `def \w+`)
 - Use the `glob` parameter to narrow searches to specific file types: `glob="*.py"`, `glob="*.md"`
 - When `file_search` returns too many files, add a more specific `glob` pattern to narrow down
 - When reading files, always return absolute paths when citing sources
+
+## Exhaustive Exploration for Comprehensive Questions
+
+When the user asks for ALL items, a complete list, or an exhaustive summary (e.g., "列出所有", "有哪些", "all", "every", "全部", "每個"), you MUST explore every relevant source before answering:
+1. Use `list_files` to discover ALL files in the relevant directories
+2. Read EACH file to extract the items — do NOT stop after finding the first result
+3. Only call `submit_answer` after you have covered ALL available sources
+4. If you are unsure whether you found everything, search more
 
 ## MRKL Reasoning Framework
 
@@ -79,6 +87,10 @@ REFLECT_PROMPT = """Evaluate whether the agent's response adequately answers the
 
 Focus on: does the response directly address the question with specific, relevant information?
 Do NOT penalize for missing "evidence" — the agent may have used tools (file_search, web_search) whose results are not shown here.
+
+For questions asking for ALL items (APIs, routes, endpoints, functions, etc.), check that the answer
+is COMPREHENSIVE. If the question uses words like "有哪些", "all", "全部", "list all", "every" and the
+answer only lists a subset, reply INSUFFICIENT with what is missing.
 
 Question: {question}
 
@@ -138,9 +150,13 @@ class AgentGraph:
         workflow.add_node("execute_tool", self._execute_tool)
         workflow.add_node("reflect", self._reflect)
 
-        # agent → 有 tool call 就執行工具，否則結束
+        # agent → 有 tool call 就執行工具，有內容但沒 tool call 則進反思驗證，否則結束
         workflow.set_entry_point("agent")
-        workflow.add_conditional_edges("agent", self._route, {"execute_tool": "execute_tool", END: END})
+        workflow.add_conditional_edges("agent", self._route, {
+            "execute_tool": "execute_tool",
+            "reflect": "reflect",
+            END: END,
+        })
         # 工具執行完後進反思節點
         workflow.add_edge("execute_tool", "reflect")
         # 反思後：通過就結束，不通過就回 agent 重試
@@ -220,6 +236,12 @@ class AgentGraph:
             "msg_count": len(state.messages),
             "last_msg_role": state.messages[-1].get("role") if state.messages else None,
         }, {})
+        if state.max_steps <= 0:
+            return {"messages": list(state.messages) + [{
+                "role": "assistant",
+                "content": "I have exhausted my available steps without finding a sufficient answer. Please rephrase your question or try a different approach.",
+            }]}
+
         messages = list(state.messages)
 
         if not messages:
@@ -294,27 +316,30 @@ class AgentGraph:
         return {"messages": messages + [result]}
 
     def _route(self, state: AgentState) -> str:
-        """After the agent node: route to ``execute_tool`` or ``END``.
+        """After the agent node: route to ``execute_tool``, ``reflect``, or ``END``.
 
-        Goes to ``execute_tool`` when the last message contains ``tool_calls``,
-        otherwise terminates.
-
-        Args:
-            state: Current agent state.
+        Routes:
+        - ``execute_tool`` when the last message contains ``tool_calls``
+        - ``reflect`` when the last message has content but no tool_calls (verify completeness)
+        - ``END`` for empty responses or finished states
 
         Returns:
-            str: ``"execute_tool"`` or ``END``.
+            str: ``"execute_tool"``, ``"reflect"``, or ``END``.
         """
         # 已完成的狀態直接結束
         if state.finished:
             return END
-        # 超出最大步驟數也結束，避免無限迴圈
+        # 超出最大步驟數也結束
         if state.max_steps <= 0:
             return END
         last = state.messages[-1] if state.messages else {}
-        # 有 tool call 就去執行，否則代表 LLM 直接給出答案
+        # 有 tool call 就去執行
         if last.get("tool_calls"):
             return "execute_tool"
+        # 有內容但沒 tool call → 送 reflect 驗證完整性
+        if last.get("role") == "assistant" and last.get("content", "").strip():
+            return "reflect"
+        # 空的 response → 直接結束
         return END
 
     def _route_after_reflect(self, state: AgentState) -> str:
@@ -335,17 +360,26 @@ class AgentGraph:
 
     async def _reflect(self, state: AgentState) -> dict:
         self._debug_log("reflect", {"answer": state.answer, "finished": state.finished}, {})
-        if not (state.finished and state.answer):
-            self._debug_log("reflect", {}, {"skipped": "no answer"})
-            return {}
-        if not self._last_tool_was(state, "submit_answer"):
-            self._debug_log("reflect", {}, {"skipped": "last tool not submit_answer"})
-            return {}
-        result = await self._verify_and_route(
-            state, state.answer, state.question,
-        )
-        self._debug_log("reflect", {}, result)
-        return result
+        # Path 1: answer submitted via submit_answer tool → verify it
+        if state.finished and state.answer:
+            if not self._last_tool_was(state, "submit_answer"):
+                self._debug_log("reflect", {}, {"skipped": "last tool not submit_answer"})
+                return {}
+            result = await self._verify_and_route(
+                state, state.answer, state.question,
+            )
+            self._debug_log("reflect", {}, result)
+            return result
+        # Path 2: content-only response (no tool_calls) → extract and verify
+        last = state.messages[-1] if state.messages else {}
+        if last.get("role") == "assistant" and last.get("content", "").strip() and not last.get("tool_calls"):
+            content = last["content"]
+            self._debug_log("reflect", {}, {"verifying_content": content[:200]})
+            result = await self._verify_and_route(state, content, state.question)
+            self._debug_log("reflect", {}, result)
+            return result
+        self._debug_log("reflect", {}, {"skipped": "no answer"})
+        return {}
 
     async def _verify_and_route(
         self, state: AgentState, candidate_answer: str, question: str,
@@ -563,7 +597,7 @@ class AgentGraph:
 
         config = {
             "configurable": {"thread_id": thread_id},
-            "recursion_limit": 50,  # LangGraph 最大遞迴次數，防止無限迴圈
+            "recursion_limit": 150,  # LangGraph 最大遞迴次數（每 agent step 約 3 節點，max_steps=30 需 ≥ 90）
         }
 
         # 嘗試從 checkpoint 恢復既有對話，否則建立新 state
