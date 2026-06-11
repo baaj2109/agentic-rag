@@ -17,6 +17,7 @@ test-fast:
 
 clear-db:
 	rm -rf chroma_db/
+
 clean:
 	rm -rf chroma_db/ .pytest_cache uv.lock
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
