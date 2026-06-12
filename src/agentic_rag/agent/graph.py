@@ -24,7 +24,7 @@ Always respond in Traditional Chinese (繁體中文). If the user writes in Engl
 
 ## CRITICAL RULES
 
-1. **Call a tool in every exploration step** — never just describe what you will do. After receiving tool results, you MUST always call another tool unless you are ready to submit the final answer. Do NOT say "I will use list_files" — actually call `list_files`.
+1. **You MUST call a tool in EVERY response** — never just describe what you will do. Every response MUST include at least one tool call (except when calling `submit_answer`). Do NOT say "I will use list_files" — actually call `list_files`.
 
 2. **NO general knowledge answers** — This project is a specific codebase at /Users/kehwaweng/Documents/ragflow. Do NOT answer based on your training data. You MUST explore the actual files using tools before answering. If you haven't called any tools, your answer is wrong.
 
@@ -157,11 +157,10 @@ class AgentGraph:
         workflow.add_node("execute_tool", self._execute_tool)
         workflow.add_node("reflect", self._reflect)
 
-        # agent → 有 tool call 就執行工具，有內容但沒 tool call 則進反思驗證，否則結束
+        # agent → 有 tool call 就執行工具，否則結束
         workflow.set_entry_point("agent")
         workflow.add_conditional_edges("agent", self._route, {
             "execute_tool": "execute_tool",
-            "reflect": "reflect",
             END: END,
         })
         # 工具執行完後進反思節點
@@ -361,30 +360,24 @@ class AgentGraph:
         return {"messages": messages + [result]}
 
     def _route(self, state: AgentState) -> str:
-        """After the agent node: route to ``execute_tool``, ``reflect``, or ``END``.
+        """After the agent node: route to ``execute_tool`` or ``END``.
 
-        Routes:
-        - ``execute_tool`` when the last message contains ``tool_calls``
-        - ``reflect`` when the last message has content but no tool_calls (verify completeness)
-        - ``END`` for empty responses or finished states
+        Goes to ``execute_tool`` when the last message contains ``tool_calls``,
+        otherwise terminates.
 
         Returns:
-            str: ``"execute_tool"``, ``"reflect"``, or ``END``.
+            str: ``"execute_tool"`` or ``END``.
         """
         # 已完成的狀態直接結束
         if state.finished:
             return END
-        # 超出最大步驟數也結束
+        # 超出最大步驟數也結束，避免無限迴圈
         if state.max_steps <= 0:
             return END
         last = state.messages[-1] if state.messages else {}
-        # 有 tool call 就去執行
+        # 有 tool call 就去執行，否則代表 LLM 直接給出答案
         if last.get("tool_calls"):
             return "execute_tool"
-        # 有內容但沒 tool call → 送 reflect 驗證完整性
-        if last.get("role") == "assistant" and last.get("content", "").strip():
-            return "reflect"
-        # 空的 response → 直接結束
         return END
 
     def _route_after_reflect(self, state: AgentState) -> str:
@@ -404,35 +397,18 @@ class AgentGraph:
         return "agent"
 
     async def _reflect(self, state: AgentState) -> dict:
-        """Reflect node: evaluates answer sufficiency and provides feedback.
-
-        Args:
-            state: Current agent state.
-
-        Returns:
-            dict: Updated state with acceptance or rejection feedback.
-        """
         self._debug_log("reflect", {"answer": state.answer, "finished": state.finished}, {})
-        # Path 1: answer submitted via submit_answer tool → verify it
-        if state.finished and state.answer:
-            if not self._last_tool_was(state, "submit_answer"):
-                self._debug_log("reflect", {}, {"skipped": "last tool not submit_answer"})
-                return {}
-            result = await self._verify_and_route(
-                state, state.answer, state.question,
-            )
-            self._debug_log("reflect", {}, result)
-            return result
-        # Path 2: content-only response (no tool_calls) → extract and verify
-        last = state.messages[-1] if state.messages else {}
-        if last.get("role") == "assistant" and last.get("content", "").strip() and not last.get("tool_calls"):
-            content = last["content"]
-            self._debug_log("reflect", {}, {"verifying_content": content[:200]})
-            result = await self._verify_and_route(state, content, state.question)
-            self._debug_log("reflect", {}, result)
-            return result
-        self._debug_log("reflect", {}, {"skipped": "no answer"})
-        return {}
+        if not (state.finished and state.answer):
+            self._debug_log("reflect", {}, {"skipped": "no answer"})
+            return {}
+        if not self._last_tool_was(state, "submit_answer"):
+            self._debug_log("reflect", {}, {"skipped": "last tool not submit_answer"})
+            return {}
+        result = await self._verify_and_route(
+            state, state.answer, state.question,
+        )
+        self._debug_log("reflect", {}, result)
+        return result
 
     async def _verify_and_route(
         self, state: AgentState, candidate_answer: str, question: str,
@@ -518,7 +494,7 @@ class AgentGraph:
 
         return {
             "messages": new_messages,
-            "answer": candidate_answer,
+            "answer": "",
             "finished": False,
             "max_steps": state.max_steps - 1,
         }
