@@ -16,17 +16,25 @@ class VectorStore:
     ``HttpClient`` (centralised ChromaDB server for multi-machine setups).
     """
 
+    _client_cache: dict[str, chromadb.ClientAPI] = {}
+
     def __init__(self, collection_name: str = "documents"):
-        # 根據設定選擇 ChromaDB 連線模式
-        if settings.vector_store_type == "http":
-            self.client = chromadb.HttpClient(
-                host=settings.chroma_host,
-                port=settings.chroma_port,
-            )
+        # 根據設定選擇 ChromaDB 連線模式，並使用快取避免重複建立 Client
+        cache_key = f"{settings.vector_store_type}:{settings.chroma_host}:{settings.chroma_port}:{settings.chroma_persist_dir}"
+        
+        if cache_key in VectorStore._client_cache:
+            self.client = VectorStore._client_cache[cache_key]
         else:
-            # 本地持久化儲存
-            persist = str(Path(settings.chroma_persist_dir).absolute())
-            self.client = chromadb.PersistentClient(path=persist)
+            if settings.vector_store_type == "http":
+                self.client = chromadb.HttpClient(
+                    host=settings.chroma_host,
+                    port=settings.chroma_port,
+                )
+            else:
+                # 本地持久化儲存
+                persist = str(Path(settings.chroma_persist_dir).absolute())
+                self.client = chromadb.PersistentClient(path=persist)
+            VectorStore._client_cache[cache_key] = self.client
 
         # 取得或建立 collection，使用餘弦相似度作為距離度量
         self.collection = self.client.get_or_create_collection(

@@ -24,7 +24,7 @@ Always respond in Traditional Chinese (繁體中文). If the user writes in Engl
 
 ## CRITICAL RULES
 
-1. **You MUST call a tool in EVERY response** — never just describe what you will do. Every response MUST include at least one tool call. Do NOT say "I will use list_files" — actually call `list_files`.
+1. **Call a tool in every exploration step** — never just describe what you will do. After receiving tool results, you MUST always call another tool unless you are ready to submit the final answer. Do NOT say "I will use list_files" — actually call `list_files`.
 
 2. **NO general knowledge answers** — This project is a specific codebase at /Users/kehwaweng/Documents/ragflow. Do NOT answer based on your training data. You MUST explore the actual files using tools before answering. If you haven't called any tools, your answer is wrong.
 
@@ -36,7 +36,7 @@ Always start with `list_files()` to see the root structure. Then call `list_file
 
 ## Search Techniques
 
-- Use `file_search` with **regex patterns** to find exact code structures (e.g., `manager\.route`, `@app\.route`, `def \w+`)
+- Use `file_search` with **regex patterns** to find exact code structures (e.g., `manager\\.route`, `@app\\.route`, `def \\w+`)
 - Use the `glob` parameter to narrow searches to specific file types: `glob="*.py"`, `glob="*.md"`
 - When `file_search` returns too many files, add a more specific `glob` pattern to narrow down
 - When reading files, always return absolute paths when citing sources
@@ -327,6 +327,20 @@ class AgentGraph:
             result = await caller.call(messages, tools)
         else:
             result = await self.llm.generate(messages, tools=tools)
+
+        # LLM 回傳空內容且無 tool call 時，重試一次並強迫必須 call tool
+        if not result.get("content", "").strip() and not result.get("tool_calls"):
+            self._debug_log("agent_node", {}, {"retry": "empty response, forcing tool call"})
+            retry_messages = list(messages) + [
+                {"role": "assistant", "content": ""},
+                {"role": "user", "content": "You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it."},
+            ]
+            result = await self.llm.generate(retry_messages, tools=tools)
+
+        # 第二次 fallback：LLM 仍然空回傳時，拔掉 tools 強制產生文字
+        if not result.get("content", "").strip() and not result.get("tool_calls"):
+            self._debug_log("agent_node", {}, {"retry": "empty again, falling back to text-only generation"})
+            result = await self.llm.generate(messages, tools=None, temperature=0.5)
 
         # 紀錄 Langfuse span：agent 思考步驟
         if self._current_trace:
@@ -641,7 +655,7 @@ class AgentGraph:
             metadata=metadata,
         )
 
-        rewritten = await rewrite_question(question, self.llm, metadata)
+        rewritten = await rewrite_question(question, llm=self.llm, metadata=metadata)
 
         config = {
             "configurable": {"thread_id": thread_id},

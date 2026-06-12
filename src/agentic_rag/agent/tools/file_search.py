@@ -74,7 +74,7 @@ async def file_search(self: object, pattern: str, glob: str | None = None) -> st
     except subprocess.TimeoutExpired:
         return summary + "\n\n(detail timed out, use --glob to search a specific file)"
 
-    COMPACT_LIMIT = 16000
+    COMPACT_LIMIT = 16_000
     if len(output) > COMPACT_LIMIT:
         # 輸出過長時改用精簡模式：只保留行號和內容，捨棄 context 行
         compact_result = subprocess.run(
