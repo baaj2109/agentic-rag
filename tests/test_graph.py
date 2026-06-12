@@ -31,13 +31,13 @@ def test_route_execute_tool():
     assert graph._route(state) == "execute_tool"
 
 
-def test_route_ends_when_no_tool_calls():
+def test_route_routes_content_to_execute_tool():
     graph = AgentGraph()
     state = AgentState(
         question="test",
         messages=[{"role": "assistant", "content": "I think..."}],
     )
-    assert graph._route(state) == "__end__"
+    assert graph._route(state) == "execute_tool"
 
 
 def test_route_ends_when_empty_messages():

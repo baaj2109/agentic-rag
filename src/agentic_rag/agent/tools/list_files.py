@@ -15,7 +15,9 @@ async def list_files(directory: str = "") -> str:
         Newline-separated listing with trailing "/" for directories.
     """
     root = Path(settings.file_search_path).resolve()
-    path = root / directory if directory else root
+    path = (root / directory if directory else root).resolve()
+    if not str(path).startswith(str(root) + "/") and path != root:
+        return f"Error: Directory '{directory}' is outside the allowed search path."
     if not path.exists() or not path.is_dir():
         return f"Error: Directory '{path}' does not exist."
     items = sorted(

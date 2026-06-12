@@ -4,7 +4,6 @@ import time
 
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
-from agentic_rag.tracing import get_tracer
 
 REWRITE_PROMPT = """Rewrite the following question for better semantic search.
 Expand abbreviations, clarify ambiguous terms, and make it specific for retrieval.
@@ -14,7 +13,7 @@ Original: {question}
 Rewritten:"""
 
 
-async def rewrite_question(question: str, llm: LLMClient | None = None, **kwargs) -> str:
+async def rewrite_question(question: str, llm: LLMClient | None = None) -> str:
     """Rewrite a user question for better semantic retrieval.
 
     Args:
@@ -41,13 +40,5 @@ async def rewrite_question(question: str, llm: LLMClient | None = None, **kwargs
 
     if settings.debug:
         print(f"  out.rewritten = {rewritten[:200]}")
-
-    # 紀錄重寫步驟，不重複記錄 generation 以免 token 計費加倍
-    tracer = get_tracer()
-    trace = tracer.start_trace(
-        "rewrite_question", input=question, metadata=kwargs,
-    )
-    if trace:
-        trace.end(output=rewritten)
 
     return rewritten

@@ -202,4 +202,4 @@ ToolRegistry.list_files = staticmethod(list_files.list_files)
 ToolRegistry.read_file = staticmethod(read_file.read_file)
 ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve
-ToolRegistry.file_search = _file_search.file_search
+ToolRegistry.file_search = staticmethod(_file_search.file_search)

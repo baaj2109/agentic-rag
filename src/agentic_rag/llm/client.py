@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from functools import cache
 from typing import Any
@@ -80,32 +81,44 @@ class LLMClient:
             kwargs["tools"] = tools
 
         start = time.time()
+        usage = None
         # Anthropic 有獨立處理路徑（system prompt 分開傳）
         if self.provider == "anthropic":
             result = await self._generate_anthropic(**kwargs)
         else:
-            # OpenAI / Ollama 走同一套 API
-            resp = await self._client.chat.completions.create(**kwargs)
-            msg = resp.choices[0].message
+            # OpenAI / Ollama 走同一套 API，最多重試 2 次
+            last_error = None
+            for attempt in range(3):
+                try:
+                    resp = await self._client.chat.completions.create(**kwargs)
+                    msg = resp.choices[0].message
 
-            result = {"role": "assistant", "content": msg.content or ""}
-            # 如果有 tool_calls 就一併回傳
-            # 如果有 token usage 資訊也記錄
-            usage = None
-            if resp.usage:
-                usage = {
-                    "input": resp.usage.prompt_tokens,
-                    "output": resp.usage.completion_tokens,
-                }
-            if msg.tool_calls:
-                result["tool_calls"] = [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                    }
-                    for tc in msg.tool_calls
-                ]
+                    result = {"role": "assistant", "content": msg.content or ""}
+                    usage = None
+                    if resp.usage:
+                        usage = {
+                            "input": resp.usage.prompt_tokens,
+                            "output": resp.usage.completion_tokens,
+                        }
+                    if msg.tool_calls:
+                        result["tool_calls"] = [
+                            {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                            }
+                            for tc in msg.tool_calls
+                        ]
+                    break
+                except Exception as e:
+                    last_error = e
+                    if attempt < 2:
+                        wait = 2 ** attempt
+                        _debug_log(f"LLM API error (attempt {attempt + 1}/3): {e}, retrying in {wait}s")
+                        await asyncio.sleep(wait)
+                    else:
+                        _debug_log(f"LLM API failed after 3 attempts: {e}")
+                        result = {"role": "assistant", "content": f"[LLM API error after 3 attempts: {e}]"}
 
         if usage:
             result["usage"] = usage

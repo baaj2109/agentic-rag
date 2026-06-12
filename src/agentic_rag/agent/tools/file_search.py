@@ -6,7 +6,7 @@ from pathlib import Path
 from agentic_rag.config import settings
 
 
-async def file_search(self: object, pattern: str, glob: str | None = None) -> str:
+async def file_search(pattern: str, glob: str | None = None) -> str:
     """Search file contents with ripgrep, supports regex and glob filtering.
 
     First runs a count query to summarise matches per file, then retrieves

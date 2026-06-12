@@ -10,7 +10,6 @@ from agentic_rag.agent.prompts import PROMPT_COMPACTION
 from agentic_rag.agent.rewrite import rewrite_question
 from agentic_rag.agent.tools import ToolRegistry
 from agentic_rag.config import settings
-from agentic_rag.dspy_module import DSPyAgentCaller, DSPyReflector
 from agentic_rag.llm.client import LLMClient
 from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
@@ -115,6 +114,8 @@ class AgentGraph:
       accepts it or sends feedback back to the agent for refinement.
     """
 
+    _checkpointer = None
+
     def __init__(self):
         # 初始化向量儲存、LLM 客戶端和工具註冊表
         self.store = VectorStore()
@@ -172,16 +173,14 @@ class AgentGraph:
         return workflow.compile(checkpointer=checkpointer)
 
     def _build_checkpointer(self):
-        """Build the state checkpointer per settings.
-
-        Returns:
-            MemorySaver | PostgresSaver: The configured checkpointer.
-        """
+        if AgentGraph._checkpointer is not None:
+            return AgentGraph._checkpointer
         if settings.checkpoint_type == "postgres":
             from langgraph.checkpoint.postgres import PostgresSaver #type: ignore
-            checkpointer = PostgresSaver.from_conn_string(settings.postgres_uri)
-            return checkpointer
-        return MemorySaver()
+            AgentGraph._checkpointer = PostgresSaver.from_conn_string(settings.postgres_uri)
+        else:
+            AgentGraph._checkpointer = MemorySaver()
+        return AgentGraph._checkpointer
 
     def _format_history(self, messages: list[dict]) -> str:
         """Format a list of chat messages into a readable string for compaction.
@@ -232,7 +231,7 @@ class AgentGraph:
         )
         summary = (result.get("content") or "").strip()
         if not summary:
-            summary = "(conversation history compacted)"
+            return messages
 
         compacted = []
         if system:
@@ -322,16 +321,15 @@ class AgentGraph:
 
         # 根據設定選擇使用 DSPy 或直接 LLM
         if settings.dspy_enabled:
+            from agentic_rag.dspy_module import DSPyAgentCaller
             caller = DSPyAgentCaller()
             result = await caller.call(messages, tools)
         else:
             result = await self.llm.generate(messages, tools=tools)
 
-        # LLM 回傳空內容且無 tool call 時，重試一次並強迫必須 call tool
         if not result.get("content", "").strip() and not result.get("tool_calls"):
             self._debug_log("agent_node", {}, {"retry": "empty response, forcing tool call"})
             retry_messages = list(messages) + [
-                {"role": "assistant", "content": ""},
                 {"role": "user", "content": "You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it."},
             ]
             result = await self.llm.generate(retry_messages, tools=tools)
@@ -360,23 +358,14 @@ class AgentGraph:
         return {"messages": messages + [result]}
 
     def _route(self, state: AgentState) -> str:
-        """After the agent node: route to ``execute_tool`` or ``END``.
-
-        Goes to ``execute_tool`` when the last message contains ``tool_calls``,
-        otherwise terminates.
-
-        Returns:
-            str: ``"execute_tool"`` or ``END``.
-        """
-        # 已完成的狀態直接結束
         if state.finished:
             return END
-        # 超出最大步驟數也結束，避免無限迴圈
         if state.max_steps <= 0:
             return END
         last = state.messages[-1] if state.messages else {}
-        # 有 tool call 就去執行，否則代表 LLM 直接給出答案
         if last.get("tool_calls"):
+            return "execute_tool"
+        if last.get("content", "").strip():
             return "execute_tool"
         return END
 
@@ -401,7 +390,8 @@ class AgentGraph:
         if not (state.finished and state.answer):
             self._debug_log("reflect", {}, {"skipped": "no answer"})
             return {}
-        if not self._last_tool_was(state, "submit_answer"):
+        last = state.messages[-1] if state.messages else {}
+        if last.get("tool_calls") and not self._last_tool_was(state, "submit_answer"):
             self._debug_log("reflect", {}, {"skipped": "last tool not submit_answer"})
             return {}
         result = await self._verify_and_route(
@@ -434,7 +424,7 @@ class AgentGraph:
         )
 
         if settings.dspy_enabled:
-            # 使用 DSPy 優化後的驗證器
+            from agentic_rag.dspy_module import DSPyReflector
             reflector = DSPyReflector()
             is_sufficient, feedback = await reflector.call(
                 question, candidate_answer, chunks_text,
@@ -517,75 +507,67 @@ class AgentGraph:
         return False
 
     async def _execute_tool(self, state: AgentState) -> dict:
-        """Tool execution node: runs the selected tool.
-
-        Args:
-            state: Current agent state.
-
-        Returns:
-            dict: Updated state with tool output and message.
-        """
         last = state.messages[-1]
         tool_calls = last.get("tool_calls", [])
-        tc = tool_calls[0]
-        fn = tc["function"]
-        name = fn["name"]
-        self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "max_steps": state.max_steps}, {})
-        try:
-            arguments = json.loads(fn["arguments"])
-        except json.JSONDecodeError:
-            arguments = {}
 
-        if name == "submit_answer":
-            result = {"answer": arguments.get("answer", ""), "finished": True}
-            self._debug_log("execute_tool", {}, result)
-            return result
+        if not tool_calls:
+            content = last.get("content", "").strip()
+            if content:
+                return {"answer": content, "finished": True}
+            return {}
 
-        if name == "web_search" and not state.allow_web_search:
-            result = {
-                "messages": list(state.messages) + [{
+        new_messages = list(state.messages)
+        updated_chunks = list(state.retrieved_chunks)
+
+        for tc in tool_calls:
+            fn = tc["function"]
+            name = fn["name"]
+            self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "max_steps": state.max_steps}, {})
+            try:
+                arguments = json.loads(fn["arguments"])
+            except json.JSONDecodeError:
+                arguments = {}
+
+            if name == "submit_answer":
+                result = {"answer": arguments.get("answer", ""), "finished": True}
+                self._debug_log("execute_tool", {}, result)
+                return result
+
+            if name == "web_search" and not state.allow_web_search:
+                new_messages.append({
                     "role": "tool",
                     "tool_call_id": tc["id"],
                     "content": "Web search is disabled. Use `retrieve` or `file_search` to find local information.",
                     "name": "web_search",
-                }],
-            }
-            self._debug_log("execute_tool", {}, result)
-            return result
+                })
+                continue
 
-        # 實際執行工具
-        output = await self.tools.execute(name, arguments)
-        
-        # 紀錄 Langfuse span：工具執行
-        if self._current_trace:
-            self._current_trace.span(
-                f"tool_{name}",
-                input={"arguments": arguments},
-                output={"result_preview": output[:300]},
-            )
+            output = await self.tools.execute(name, arguments)
 
-        new_messages = list(state.messages)
-        new_messages.append({
-            "role": "tool",
-            "tool_call_id": tc["id"],
-            "content": output,
-            "name": name,
-        })
-        
-        # 如果是 retrieve，把搜到的 chunks 存起來後續反思用
-        updated_chunks = list(state.retrieved_chunks)
-        if name == "retrieve":
-            for chunk in self._chunks_from_output(output):
-                # 避免重複存入相同的 chunk
-                if chunk not in updated_chunks:
-                    updated_chunks.append(chunk)
+            if self._current_trace:
+                self._current_trace.span(
+                    f"tool_{name}",
+                    input={"arguments": arguments},
+                    output={"result_preview": output[:300]},
+                )
+
+            new_messages.append({
+                "role": "tool",
+                "tool_call_id": tc["id"],
+                "content": output,
+                "name": name,
+            })
+
+            if name == "retrieve":
+                for chunk in self._chunks_from_output(output):
+                    if chunk not in updated_chunks:
+                        updated_chunks.append(chunk)
 
         result = {
             "messages": new_messages,
             "retrieved_chunks": updated_chunks,
             "max_steps": state.max_steps - 1,
         }
-        self._debug_log("execute_tool", {}, {"tool": name, "output_len": len(output), **result})
         return result
 
     def _chunks_from_output(self, output: str) -> list:
@@ -608,22 +590,6 @@ class AgentGraph:
         return chunks
 
     async def query(self, question: str, thread_id: str = "default", allow_web_search: bool = True) -> AgentState:
-        """Run a full agentic RAG query from question to answer.
-
-        Builds the initial agent state, invokes the compiled LangGraph, then
-        applies post-processing: fallback answer extraction, text cleanup, and
-        optional post-hoc self-refinement for answers that were not submitted
-        via the ``submit_answer`` tool.
-
-        Args:
-            question: The user's question.
-            thread_id: Conversation thread identifier for checkpointing.
-            allow_web_search: Whether the agent may use the ``web_search`` tool.
-
-        Returns:
-            AgentState: Final state including the answer and trace data.
-        """
-        # 建立 Langfuse trace 追蹤整次 agent 執行
         metadata = {"thread_id": thread_id, "allow_web_search": allow_web_search}
         self._current_trace = self._tracer.start_trace(
             "agent_query",
@@ -631,62 +597,56 @@ class AgentGraph:
             metadata=metadata,
         )
 
-        rewritten = await rewrite_question(question, llm=self.llm, metadata=metadata)
-
-        config = {
-            "configurable": {"thread_id": thread_id},
-            "recursion_limit": 150,  # LangGraph 最大遞迴次數（每 agent step 約 3 節點，max_steps=30 需 ≥ 90）
-        }
-
-        # 嘗試從 checkpoint 恢復既有對話，否則建立新 state
         try:
-            snapshot = await self._graph.aget_state(config)
-            resume = snapshot and snapshot.values
-        except Exception:
-            resume = None
+            rewritten = await rewrite_question(question, llm=self.llm)
 
-        if resume:
-            state_dict = dict(snapshot.values)
-            state_dict["question"] = question
-            state_dict["rewritten_question"] = rewritten
-            state_dict["answer"] = ""
-            state_dict["finished"] = False
-            state_dict["max_steps"] = 30
-            state_dict.setdefault("messages", []).append({"role": "user", "content": question})
-            initial = state_dict
-        else:
-            initial = AgentState(question=question, rewritten_question=rewritten, allow_web_search=allow_web_search).model_dump()
+            config = {
+                "configurable": {"thread_id": thread_id},
+                "recursion_limit": 150,
+            }
 
-        final = await self._graph.ainvoke(initial, config)
+            try:
+                snapshot = await self._graph.aget_state(config)
+                resume = snapshot and snapshot.values
+            except Exception:
+                resume = None
 
-        state = AgentState(**final)
+            if resume:
+                state_dict = dict(snapshot.values)
+                state_dict["question"] = question
+                state_dict["rewritten_question"] = rewritten
+                state_dict["answer"] = ""
+                state_dict["finished"] = False
+                state_dict["max_steps"] = 30
+                state_dict.setdefault("messages", []).append({"role": "user", "content": question})
+                initial = state_dict
+            else:
+                initial = AgentState(question=question, rewritten_question=rewritten, allow_web_search=allow_web_search).model_dump()
 
-        # --- 事後處理 ---
-        # 如果 agent 沒有透過 submit_answer 提交答案，抓最後一段 assistant 文字當作答案
-        if not state.answer and state.messages:
-            for msg in reversed(state.messages):
-                if msg.get("role") == "assistant" and msg.get("content"):
-                    state.answer = msg["content"]
-                    break
+            final = await self._graph.ainvoke(initial, config)
 
-        # 清理像是 submit_answer(...) 這類 raw function call 痕跡
-        state.answer = self._extract_answer_text(state.answer)
+            state = AgentState(**final)
 
-        # 事後反思：圖層級的反思只在 submit_answer 被當作工具呼叫時才觸發。
-        # 如果 agent 直接文字輸出答案（小型 LLM 常見），在此處補做驗證。
-        if state.answer and not state.finished:
-            result = await self._verify_and_route(state, state.answer, question)
-            if result.get("finished"):
-                state.answer = result.get("answer", state.answer)
-                state.finished = True
+            if not state.answer and state.messages:
+                for msg in reversed(state.messages):
+                    if msg.get("role") == "assistant" and msg.get("content"):
+                        state.answer = msg["content"]
+                        break
 
-        # 結束 Langfuse trace
-        if self._current_trace:
-            self._current_trace.end(output=state.answer)
+            state.answer = self._extract_answer_text(state.answer)
+
+            if state.answer and not state.finished:
+                result = await self._verify_and_route(state, state.answer, question)
+                if result.get("finished"):
+                    state.answer = result.get("answer", state.answer)
+                    state.finished = True
+
+            if self._current_trace:
+                self._current_trace.end(output=state.answer)
+
+            return state
+        finally:
             self._current_trace = None
-        await self._tracer.ashutdown()
-
-        return state
 
     @staticmethod
     def _extract_answer_text(raw: str) -> str:
