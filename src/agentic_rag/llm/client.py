@@ -51,6 +51,10 @@ class LLMClient:
             # Ollama 提供相容 OpenAI 的 API 端點
             _debug_log(f"Ollama API key: ollama")
             return OpenAI(base_url=f"{settings.ollama_base_url}/v1", api_key="ollama")
+        if self.provider == "openrouter":
+            key = settings.openrouter_api_key
+            _debug_log(f"OpenRouter API key: ...{key[-4:]}" if key else "OpenRouter API key: (not set)")
+            return OpenAI(api_key=key, base_url="https://openrouter.ai/api/v1")
         raise ValueError(f"Unsupported LLM provider: {self.provider}")
 
     async def generate(

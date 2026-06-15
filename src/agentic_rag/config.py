@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     openai_api_key: str = ""
     anthropic_api_key: str = ""
+    openrouter_api_key: str = ""
 
     # Ollama（本地 LLM）
     ollama_base_url: str = "http://localhost:11434"

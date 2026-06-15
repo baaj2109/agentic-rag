@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
@@ -14,6 +15,11 @@ from agentic_rag.llm.client import LLMClient
 from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
 from agentic_rag.tracing import get_tracer
+
+_TOOL_CALL_RE = re.compile(
+    r'<\|tool_call\|>\s*call\s*:\s*(\w+)\s*\{([^}]*)\}\s*<\|tool_call\|>',
+)
+_TOOL_CALL_ARG_RE = re.compile(r'(\w+)\s*:\s*<\|"\|\>\s*([^<]+?)\s*<\|"\|\>')
 
 SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools.
 
@@ -219,7 +225,9 @@ class AgentGraph:
             return messages
 
         system = messages[0] if messages and messages[0].get("role") == "system" else None
+        # 保留最新的Ｎ筆資料
         latest = messages[-KEEP_LATEST:] if KEEP_LATEST else []
+        # 總結前Ｎ筆資料
         to_compact = messages[1:-KEEP_LATEST] if system else messages[:-KEEP_LATEST]
 
         history = self._format_history(to_compact)
@@ -240,7 +248,7 @@ class AgentGraph:
         compacted.extend(latest)
 
         if settings.debug:
-            print(f"\n─── [compaction] ───")
+            print("\n─── [compaction] ───")
             print(f"  before: {len(messages)} messages")
             print(f"  after:  {len(compacted)} messages")
             print(f"  summary: {summary[:200]}…")
@@ -290,11 +298,19 @@ class AgentGraph:
                 )
 
             system_content = SYSTEM_PROMPT
+            if settings.llm_provider not in ("openai", "anthropic"):
+                system_content += (
+                    "\n\n## Tool Call Format (No native function calling)\n"
+                    "Your model does not support OpenAI-style `tool_calls`. "
+                    "Use this format to call tools:\n"
+                    "<|tool_call|>call:tool_name{arg1: <|\"|\"value1<|\"|\">}<|tool_call|>\n"
+                    "For example: <|tool_call|>call:list_files{directory: <|\"|\">.<|\"|\">}<|tool_call|>\n"
+                )
             # 如果 web search 被禁用，從 system prompt 中移除相關內容
             if not state.allow_web_search:
                 system_content = system_content.replace("| `web_search` | Current or external information not in local files |", "")
                 lines = system_content.split("\n")
-                lines = [l for l in lines if "Use `web_search`" not in l and "Are local tools insufficient?" not in l]
+                lines = [line for line in lines if "Use `web_search`" not in line and "Are local tools insufficient?" not in line]
                 system_content = "\n".join(lines)
                 system_content = system_content.replace(
                     "Use `file_search` to discover what APIs and routes are available.",
@@ -329,15 +345,23 @@ class AgentGraph:
 
         if not result.get("content", "").strip() and not result.get("tool_calls"):
             self._debug_log("agent_node", {}, {"retry": "empty response, forcing tool call"})
+            fmt_hint = ""
+            if settings.llm_provider not in ("openai", "anthropic"):
+                fmt_hint = " Use format: <|tool_call|>call:tool_name{arg: <|\"|\">value<|\"|\">}<|tool_call|>"
             retry_messages = list(messages) + [
-                {"role": "user", "content": "You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it."},
+                {"role": "user", "content": f"You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it.{fmt_hint}"},
             ]
             result = await self.llm.generate(retry_messages, tools=tools)
 
-        # 第二次 fallback：LLM 仍然空回傳時，拔掉 tools 強制產生文字
         if not result.get("content", "").strip() and not result.get("tool_calls"):
             self._debug_log("agent_node", {}, {"retry": "empty again, falling back to text-only generation"})
             result = await self.llm.generate(messages, tools=None, temperature=0.5)
+
+        if not result.get("tool_calls") and result.get("content"):
+            parsed = self._parse_custom_tool_calls(result["content"])
+            if parsed:
+                result["tool_calls"] = parsed
+                result["content"] = _TOOL_CALL_RE.sub("", result["content"]).strip()
 
         # 紀錄 Langfuse span：agent 思考步驟
         if self._current_trace:
@@ -403,21 +427,17 @@ class AgentGraph:
     async def _verify_and_route(
         self, state: AgentState, candidate_answer: str, question: str,
     ) -> dict:
-        """Check answer quality via DSPyReflector or REFLECT_PROMPT.
+        if self._contains_tool_call_pattern(candidate_answer):
+            return {
+                "messages": list(state.messages) + [{
+                    "role": "system",
+                    "content": "[Self-Reflection Review]\nThe answer contains raw tool call syntax instead of a real answer. Please execute the necessary tools first and only call submit_answer with the final result.",
+                }],
+                "answer": "",
+                "finished": False,
+                "max_steps": state.max_steps - 1,
+            }
 
-        Returns ``finished=True`` when the answer is deemed sufficient.
-        Otherwise injects feedback into the message list and sends the agent
-        back for another iteration.
-
-        Args:
-            state: Current agent state.
-            candidate_answer: The answer to verify.
-            question: The original user question.
-
-        Returns:
-            dict: Updated state with answer acceptance or rejection + feedback.
-        """
-        # 準備知識庫 chunks 作為驗證的上下文
         chunks_text = "\n\n".join(
             f"[{i+1}] {c.content[:600]}"
             for i, c in enumerate(state.retrieved_chunks[-8:])
@@ -491,20 +511,33 @@ class AgentGraph:
 
     @staticmethod
     def _last_tool_was(state: AgentState, name: str) -> bool:
-        """Check whether the last message contains a ``tool_call`` with the given name.
-
-        Args:
-            state: Agent state to inspect.
-            name: Tool name to match.
-
-        Returns:
-            bool: True if the last message has a matching tool call.
-        """
-        # 遍歷最後一條訊息中的所有 tool_calls，檢查是否有指定名稱的工具
         for tc in (state.messages[-1].get("tool_calls", []) if state.messages else []):
             if tc["function"]["name"] == name:
                 return True
         return False
+
+    @staticmethod
+    def _parse_custom_tool_calls(content: str) -> list[dict]:
+        calls: list[dict] = []
+        for m in _TOOL_CALL_RE.finditer(content):
+            name = m.group(1)
+            raw_args = m.group(2)
+            args: dict[str, str] = {}
+            for am in _TOOL_CALL_ARG_RE.finditer(raw_args):
+                args[am.group(1)] = am.group(2)
+            calls.append({
+                "id": str(uuid.uuid4()),
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(args),
+                },
+            })
+        return calls
+
+    @staticmethod
+    def _contains_tool_call_pattern(text: str) -> bool:
+        return bool(_TOOL_CALL_RE.search(text))
 
     async def _execute_tool(self, state: AgentState) -> dict:
         last = state.messages[-1]
@@ -513,6 +546,13 @@ class AgentGraph:
         if not tool_calls:
             content = last.get("content", "").strip()
             if content:
+                if self._contains_tool_call_pattern(content):
+                    return {"messages": list(state.messages) + [{
+                        "role": "tool",
+                        "tool_call_id": str(uuid.uuid4()),
+                        "content": "The tool call format is incorrect. Use the exact format specified in the tool definitions.",
+                        "name": "_parse_error",
+                    }], "max_steps": state.max_steps - 1}
                 return {"answer": content, "finished": True}
             return {}
 
@@ -643,6 +683,10 @@ class AgentGraph:
 
             if self._current_trace:
                 self._current_trace.end(output=state.answer)
+
+            if state.answer:
+                state.answer = _TOOL_CALL_RE.sub("", state.answer).strip()
+                state.answer = re.sub(r'<\|"\|\>', "", state.answer).strip()
 
             return state
         finally:
