@@ -57,6 +57,11 @@ class DSPyAgentCaller:
     """
 
     def __init__(self, lm: dspy.LM | None = None):
+        """Initialize the DSPy agent caller.
+
+        Args:
+            lm: Optional DSPy language model instance. Defaults to settings-based LM.
+        """
         self.lm = lm or build_lm()
 
     async def call(
@@ -74,21 +79,21 @@ class DSPyAgentCaller:
         Returns:
             dict: Assistant response with optional tool_calls.
         """
-        # 將 messages + tools 轉成純文字 prompt
+        # 將 messages + tools 轉成純文字 prompt，以便讓不支援 chat 格式的 DSPy LM 處理
         prompt = self._build_prompt(messages, tools)
         # 呼叫 DSPy LM 取得回應
         response = self.lm(
             prompt, temperature=self.lm.kwargs.get("temperature", 0.3)
         )
-        # DSPy 回傳 list 時取第一個元素
+        # DSPy 回傳 list 時取第一個元素做為回應字串
         raw = response[0] if isinstance(response, list) else str(response)
 
-        # 嘗試從純文字輸出中解析工具呼叫
+        # 嘗試從純文字輸出中解析工具呼叫（例如 "retrieve: query=..."）
         parsed = self._try_parse_tool_call(raw, tools)
         if parsed:
             return parsed
 
-        # 沒有 tool call 就當作一般文字回應
+        # 如果解析不到任何工具呼叫，就當作一般 assistant 文字回應
         return {"role": "assistant", "content": raw}
 
     def _build_prompt(
@@ -103,14 +108,14 @@ class DSPyAgentCaller:
         Returns:
             str: Formatted prompt string.
         """
-        # 列出可用工具（隱藏 submit_answer，最後統一處理）
+        # 列出可用工具（隱藏 submit_answer，這部分最後會統一處理格式）
         tool_lines = [
             f"- {t['function']['name']}: {t['function']['description']}"
             for t in tools
             if t.get("function", {}).get("name") != "submit_answer"
         ]
         tool_descriptions = "\n".join(tool_lines)
-        # 產生工具呼叫格式範例
+        # 產生工具呼叫格式範例，讓模型知道該怎麼寫出正確的 call
         tool_examples = "\n".join(
             self._tool_example(t) for t in tools if t.get("function", {})
         )
@@ -118,7 +123,7 @@ class DSPyAgentCaller:
         system_msg = messages[0]["content"] if messages else ""
         user_msg = messages[-1]["content"] if messages else ""
 
-        # 建構完整的 prompt：system + 工具列表 + 範例格式 + 歷史對話
+        # 建構完整的 prompt：包含系統指令、工具清單、範例格式說明以及歷史對話
         prompt = (
             f"{system_msg}\n\n"
             f"## Available Tools\n{tool_descriptions}\n\n"
@@ -129,24 +134,27 @@ class DSPyAgentCaller:
             f"submit_answer: answer=your complete answer here\n"
         )
 
-        # 加入歷史互動記錄（略過 system 和最新的 user 訊息）
+        # 加入歷史互動記錄（略過第一則 system 和最後一則 user 訊息）
         history = []
         for m in messages[1:-1]:
             role = m["role"]
             content = m.get("content", "")
             tc = m.get("tool_calls")
             if tc:
+                # 記錄過去的工具調用
                 for t in tc:
                     history.append(
                         f"[call] {t['function']['name']} args={t['function']['arguments']}"
                     )
             elif role == "tool":
+                # 記錄工具執行的結果（節錄前 300 字）
                 history.append(f"[result] {content[:300]}")
             elif content:
+                # 記錄之前的對話內容
                 history.append(f"[{role}] {content[:200]}")
 
         if history:
-            # 只保留最近 12 步歷史，避免 prompt 過長
+            # 只保留最近 12 步歷史，防止 prompt 太長導致模型混亂或 token 超限
             prompt += "\n## Previous Steps\n" + "\n".join(history[-12:])
 
         prompt += f"\n## Current Task\n{user_msg}\n\nYour response:"
@@ -187,7 +195,7 @@ class DSPyAgentCaller:
         if not stripped:
             return None
 
-        # 逐一比對每個工具的呼叫格式
+        # 逐一比對每個工具的名稱，嘗試在輸出中尋找對應的呼叫格式
         for t in tools:
             fn = t.get("function", {})
             name = fn.get("name", "")
@@ -195,10 +203,10 @@ class DSPyAgentCaller:
                 continue
 
             props = fn.get("parameters", {}).get("properties", {})
-            # 取得第一個參數名稱做為 key（大多工具只有一個必要參數）
+            # 取得第一個參數名稱做為 key（本專案大多數工具只有一個必要參數，如 query 或 content）
             first_key = next(iter(props)) if props else None
 
-            # 用 regex 比對 "工具名稱: 參數" 或 "工具名稱(參數)"
+            # 用 regex 比對 "工具名稱: 參數" 或 "工具名稱(參數)" 這種自然語言格式
             m = re.search(
                 rf"{re.escape(name)}\s*[:(=]\s*(.*?)$",
                 stripped,
@@ -211,13 +219,13 @@ class DSPyAgentCaller:
 
             parsed_args: dict[str, Any] = {}
 
-            # 先嘗試 JSON 解析（支援完整 JSON 參數格式）
+            # 策略 1：嘗試 JSON 解析（支援模型產出標準 JSON 參數格式的情況）
             try:
                 parsed_args = json.loads(raw_args)
             except json.JSONDecodeError:
                 pass
 
-            # JSON 解析失敗時，嘗試 "key=value" 格式
+            # 策略 2：如果 JSON 解析失敗，嘗試解析 "key=value" 格式
             if not parsed_args and first_key:
                 kv_m = re.match(
                     rf"(\w+)\s*=\s*(.+)", raw_args, re.DOTALL
@@ -225,12 +233,12 @@ class DSPyAgentCaller:
                 if kv_m and kv_m.group(1) in props:
                     parsed_args[kv_m.group(1)] = kv_m.group(2).strip().strip("'\"")
 
-            # 最後嘗試直接把整個參數當作第一個參數值
+            # 策略 3：最後手段，直接把冒號後的所有文字當作第一個參數的值
             if not parsed_args and first_key:
                 parsed_args[first_key] = raw_args.strip().strip("'\"")
 
             if parsed_args:
-                # 回傳與 LLMClient.generate 相容的格式
+                # 封裝成與 LLMClient.generate 回傳格式一致的字典，確保下游邏輯透明
                 return {
                     "role": "assistant",
                     "content": "",
@@ -267,6 +275,11 @@ class DSPyReflector:
     )
 
     def __init__(self, lm: dspy.LM | None = None):
+        """Initialize the DSPy reflector.
+
+        Args:
+            lm: Optional DSPy language model instance (recommends low temperature).
+        """
         self.lm = lm or build_reflect_lm()
 
     async def call(self, question: str, answer: str, chunks: str) -> tuple[bool, str]:
@@ -286,7 +299,7 @@ class DSPyReflector:
             chunks=chunks or "(none)",
         )
 
-        # 最多重試 3 次，避免空回應
+        # 為了避免模型回傳空內容（在 local LLM 較常發生），設定最多重試 3 次
         for attempt in range(3):
             if attempt > 0:
                 import asyncio
@@ -299,11 +312,12 @@ class DSPyReflector:
             if not content:
                 continue
 
-            # 判斷是否充分回答（需精確匹配，避免 INSUFFICIENT 誤判為 SUFFICIENT）
+            # 判斷是否充分回答
+            # 注意：需精確匹配開頭，避免 "INSUFFICIENT" 關鍵字被 "SUFFICIENT" 誤判
             if content == "SUFFICIENT" or content.startswith("SUFFICIENT:"):
                 return True, ""
 
-            # 解析 INSUFFICIENT 後的具體原因
+            # 解析 INSUFFICIENT 原因，提取出具體的改進建議 (feedback)
             for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
                 if content.startswith(prefix.upper()):
                     feedback = content[len(prefix.upper()):].strip()
@@ -311,7 +325,7 @@ class DSPyReflector:
                         return False, feedback
                     break
 
-        # 3 次都失敗就回傳預設 feedback
+        # 如果 3 次嘗試都無法得到有效回覆，回傳預設的不足提示
         return False, f"the answer did not fully address: {question}"
 
 
@@ -319,6 +333,11 @@ class DSPyCompilationPipeline:
     """Train the DSPyReflector via few-shot bootstrapping from logged interaction data."""
 
     def __init__(self, lm: dspy.LM | None = None):
+        """Initialize the compilation pipeline.
+
+        Args:
+            lm: The language model used for bootstrapping and optimization.
+        """
         self.lm = lm or build_lm()
         dspy.configure(lm=self.lm)
 
