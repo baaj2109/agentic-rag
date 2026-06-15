@@ -21,7 +21,7 @@ console = Console()
 
 
 @app.command()
-def query(question: str, thread_id: str = "default", no_web_search: bool = typer.Option(False, "--no-web-search")):
+def query(question: str, thread_id: str = "default", no_web_search: bool = typer.Option(False, "--no-web-search"), verbose: bool = typer.Option(False, "--verbose")):
     """Ask a question to the agent."""
     async def _run():
         graph = AgentGraph()
@@ -29,7 +29,7 @@ def query(question: str, thread_id: str = "default", no_web_search: bool = typer
             result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search)
         console.print(Panel(Markdown(result.answer), title="Answer"))
         # 顯示 ReAct 追蹤：列出 assistant 的 tool call 和 tool 回傳結果
-        if result.messages:
+        if result.messages and verbose:
             console.print("\n[dim]ReAct trace:[/dim]")
             for m in result.messages:
                 role = m.get("role", "")
