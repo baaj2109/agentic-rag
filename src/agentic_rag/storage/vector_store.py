@@ -19,6 +19,11 @@ class VectorStore:
     _client_cache: dict[str, chromadb.ClientAPI] = {}
 
     def __init__(self, collection_name: str = "documents"):
+        """Initialize the VectorStore client and collection.
+
+        Args:
+            collection_name: Name of the collection to use. Defaults to "documents".
+        """
         # 根據設定選擇 ChromaDB 連線模式，並使用快取避免重複建立 Client
         cache_key = f"{settings.vector_store_type}:{settings.chroma_host}:{settings.chroma_port}:{settings.chroma_persist_dir}"
         
@@ -55,7 +60,7 @@ class VectorStore:
         documents = [c.content for c in chunks]
         metadatas = [c.metadata or None for c in chunks]
 
-        # 分批寫入以避免超過 ChromaDB 的單次請求限制
+        # 分批寫入以避免超過 ChromaDB 的單次請求限制（例如 ID 數量限制）
         for i in range(0, len(ids), self.MAX_BATCH_SIZE):
             end = i + self.MAX_BATCH_SIZE
             self.collection.add(

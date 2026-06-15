@@ -28,6 +28,7 @@ class LLMClient:
     """
 
     def __init__(self):
+        """Initialize the LLM client using settings-defined provider and model."""
         self.provider = settings.llm_provider
         self.model = settings.ollama_model if self.provider == "ollama" else settings.llm_model
         self._client = self._build_client()
@@ -116,6 +117,7 @@ class LLMClient:
                     break
                 except Exception as e:
                     last_error = e
+                    # 指數退避重試邏輯，應對網路波動或 API 限制
                     if attempt < 2:
                         wait = 2 ** attempt
                         _debug_log(f"LLM API error (attempt {attempt + 1}/3): {e}, retrying in {wait}s")
@@ -181,6 +183,7 @@ class EmbeddingClient:
     """Produces vector embeddings via OpenAI, Ollama, or a local sentence-transformers model."""
 
     def __init__(self):
+        """Initialize the embedding client using settings-defined provider and model."""
         self.provider = settings.embedding_provider
         self.model = settings.embedding_model
         self._client = self._build_client()
