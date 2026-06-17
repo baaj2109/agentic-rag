@@ -16,7 +16,6 @@ _BINARY_EXTS = frozenset({
     ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",
     ".mp3", ".mp4", ".avi", ".mov", ".wav", ".flac",
     ".bin", ".exe", ".o", ".obj", ".class", ".wasm",
-    ".pdf",
 })
 
 
@@ -99,7 +98,7 @@ class DocumentLoader:
         """
         path = Path(path)
         from markitdown import MarkItDown #type:ignore
-        md = MarkItDown(enable_pluugins=False)
+        md = MarkItDown(enable_plugins=False)
         result = md.convert(str(path))
         return [Document(content=result.text_content, source=str(path), metadata={"type": "excel"})]
 
@@ -115,7 +114,7 @@ class DocumentLoader:
         """
         path = Path(path)
         from markitdown import MarkItDown #type:ignore
-        md = MarkItDown(enable_pluugins=False)
+        md = MarkItDown(enable_plugins=False)
         result = md.convert(str(path))
         return [Document(content=result.text_content, source=str(path), metadata={"type": "docx"})]
 
@@ -211,5 +210,9 @@ class DocumentLoader:
             return await DocumentLoader.load_pdf(p)
         if ext in (".md", ".mdx"):
             return await DocumentLoader.load_markdown(p)
+        if ext == ".docx":
+            return await DocumentLoader.load_docx(p)
+        if ext == ".xlsx":
+            return await DocumentLoader.load_excel(p)
         # 預設當作純文字處理
         return await DocumentLoader.load_text(p)
