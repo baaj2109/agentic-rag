@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 
 
@@ -16,11 +17,21 @@ async def calculator(expression: str) -> str:
     Returns:
         String representation of the computed result.
     """
-    safe = expression.replace("^", "**")  # 將 ^ 轉為 Python 的冪運算
+    # 限制運算式長度，防止惡意長字串 DoS
+    if len(expression) > 500:
+        return "Error: Expression too long (max 500 chars)."
+
+    safe = expression.replace("^", "**")  # 將 ^ 轉為 Python 的擴冪運算
     allowed = {
         "abs": abs, "round": round, "min": min, "max": max, "sum": sum,
         "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos,
         "pi": math.pi, "e": math.e,
     }
-    result = eval(safe, {"__builtins__": {}}, allowed)  # 限制 builtins 防止任意程式碼執行
-    return str(result)
+
+    try:
+        # 將 eval 移至 thread 執行，避免阻塞 Event Loop
+        # 注意：雖然 eval 已限制 builtins，但在多執行緒中執行大型計算仍需小心資源耗盡
+        result = await asyncio.to_thread(eval, safe, {"__builtins__": {}}, allowed)
+        return str(result)
+    except Exception as e:
+        return f"Error: {e}"

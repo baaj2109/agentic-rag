@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import httpx
 from bs4 import BeautifulSoup
+from agentic_rag.utils import retry
 
 
+@retry(attempts=3, delay=2.0)
 async def web_search(query: str) -> str:
     """Search the web via DuckDuckGo HTML search.
 
@@ -18,12 +20,29 @@ async def web_search(query: str) -> str:
         Newline-separated result snippets, or an empty-result message.
     """
     url = f"https://html.duckduckgo.com/html/?q={query}"  # DuckDuckGo 的 HTML 版搜尋（不需要 API key）
-    async with httpx.AsyncClient(timeout=15) as client:
-        resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
-        soup = BeautifulSoup(resp.text, "html.parser")
-        results = []
-        for item in soup.select(".result__body")[:5]:
-            snippet = item.get_text(strip=True)
-            if snippet:
-                results.append(snippet[:300])
-        return "\n\n".join(results) if results else "No web search results found."
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"})
+            
+            if resp.status_code == 403:
+                return "Error: Web search service (DuckDuckGo) blocked the request. Please try again later or use local tools."
+                
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+            results = []
+            
+            # 檢查結果區塊是否存在
+            items = soup.select(".result__body")
+            if not items:
+                # 檢查是否被轉導到機器人驗證
+                if "ddg" in resp.text.lower() and ("robot" in resp.text.lower() or "captcha" in resp.text.lower()):
+                    return "Error: Web search triggered a CAPTCHA/bot detection. Please try a different query or local tools."
+                return "No web search results found. (The page structure might have changed or query returned no matches)"
+
+            for item in items[:5]:
+                snippet = item.get_text(strip=True)
+                if snippet:
+                    results.append(snippet[:300])
+            return "\n\n".join(results) if results else "No snippets extracted from search results."
+    except Exception as e:
+        return f"Web search error: {e}"

@@ -178,19 +178,21 @@ async def index_file(file: UploadFile, chunk_size: int = 512, chunk_overlap: int
 
     filename = file.filename or f"upload_{uuid.uuid4().hex[:8]}"
     content = await file.read()
-    # 寫入暫存檔以便讓 DocumentLoader 統一處理
-    temp = Path(f"/tmp/{uuid.uuid4()}_{filename}")
-    temp.write_bytes(content)
+    
+    import tempfile
+    # 使用 NamedTemporaryFile 作為 context manager 確保自動刪除
+    with tempfile.NamedTemporaryFile(suffix=f"_{filename}", delete=True) as temp:
+        temp.write(content)
+        temp.flush()
 
-    docs = await DocumentLoader.load(str(temp))
-    temp.unlink()  # 用完立即刪除
+        docs = await DocumentLoader.load(temp.name)
 
-    chunker = TextChunker(chunk_size=chunk_size, overlap=chunk_overlap)
-    chunks = chunker.chunk_documents(docs)
+        chunker = TextChunker(chunk_size=chunk_size, overlap=chunk_overlap)
+        chunks = chunker.chunk_documents(docs)
 
-    texts = [c.content for c in chunks]
-    embeds = await embeddings.embed(texts)
-    store.add_chunks(chunks, embeddings=embeds)
+        texts = [c.content for c in chunks]
+        embeds = await embeddings.embed(texts)
+        store.add_chunks(chunks, embeddings=embeds)
 
     return IndexResponse(chunks_count=len(chunks), source=filename)
 

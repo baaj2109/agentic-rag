@@ -23,7 +23,7 @@ def _fresh_settings(**kwargs):
 
 def test_default_llm_provider():
     s = _fresh_settings()
-    assert s.llm_provider == "ollama"
+    assert s.llm_provider == "openai"
 
 
 def test_default_llm_model():

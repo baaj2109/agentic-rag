@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import itertools
 from pathlib import Path
 
 from agentic_rag.config import settings
-
+from rich import print
 
 async def read_file(path: str, max_lines: int = 1000, offset: int = 0) -> str:
     """Read file contents with chunking support for large files.
@@ -20,29 +22,44 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0) -> str:
     Returns:
         File contents as a string, with a continuation hint if truncated.
     """
+    root = Path(settings.file_search_path).resolve()
     file_path = Path(path)
     if not file_path.is_absolute():
         # 相對路徑：相對於 file_search_base_path 來解析
-        alt = Path(settings.file_search_path).resolve() / path
-        if alt.exists():
-            file_path = alt
+        file_path = (root / path).resolve()
+    else:
+        file_path = file_path.resolve()
+
+    # 安全檢查：確保檔案在允許的搜尋路徑內
+    if not str(file_path).startswith(str(root) + "/") and file_path != root:
+        return f"Error: File '{path}' is outside the allowed search path."
+
     if not file_path.exists():
         return f"Error: File '{path}' does not exist."
     if not file_path.is_file():
         return f"Error: '{path}' is not a file."
+
+    def _read_lines(p: Path, start: int, count: int) -> tuple[list[str], bool]:
+        with p.open("r", encoding="utf-8") as f:
+            # 使用 islice 效率更高，避免 read_text() 一次讀入全檔
+            lines = list(itertools.islice(f, start, start + count + 1))
+            has_more = len(lines) > count
+            if has_more:
+                lines = lines[:-1]
+            return [line.rstrip("\n") for line in lines], has_more
+
     try:
-        lines = file_path.read_text(encoding="utf-8").splitlines()
-        total = len(lines)
-        end = offset + max_lines
-        selected = lines[offset:end]
-        content = "\n".join(selected)
+        print(f"[bold green] read file[/bold green] [gray]{file_path} [/gray]")
+        # 在獨立執行緒執行 IO 密集操作，避免阻塞 Event Loop
+        lines, has_more = await asyncio.to_thread(_read_lines, file_path, offset, max_lines)
+        
+        content = "\n".join(lines)
+        end = offset + len(lines)
         # 根據檔案長度和讀取位置，加上續讀提示
-        if end < total:
-            content += f"\n\n... (showing lines {offset + 1}-{end} of {total} — use offset={end} to read next chunk)"
+        if has_more:
+            content += f"\n\n... (showing lines {offset + 1}-{end} — use offset={end} to read next chunk)"
         elif offset > 0:
-            content += f"\n\n... (showing lines {offset + 1}-{total} of {total} — end of file)"
-        elif total > max_lines:
-            content += f"\n\n... (showing first {max_lines} of {total} lines — use offset={max_lines} to read next chunk)"
+            content += f"\n\n... (showing lines {offset + 1}-{end} — end of file)"
         return content
     except Exception as e:
         return f"Error reading file '{path}': {e}"

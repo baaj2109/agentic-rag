@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import uuid
 from pathlib import Path
 
@@ -17,6 +18,7 @@ class VectorStore:
     """
 
     _client_cache: dict[str, chromadb.ClientAPI] = {}
+    _lock = threading.Lock()
 
     def __init__(self, collection_name: str = "documents"):
         """Initialize the VectorStore client and collection.
@@ -27,19 +29,20 @@ class VectorStore:
         # 根據設定選擇 ChromaDB 連線模式，並使用快取避免重複建立 Client
         cache_key = f"{settings.vector_store_type}:{settings.chroma_host}:{settings.chroma_port}:{settings.chroma_persist_dir}"
         
-        if cache_key in VectorStore._client_cache:
-            self.client = VectorStore._client_cache[cache_key]
-        else:
-            if settings.vector_store_type == "http":
-                self.client = chromadb.HttpClient(
-                    host=settings.chroma_host,
-                    port=settings.chroma_port,
-                )
+        with VectorStore._lock:
+            if cache_key in VectorStore._client_cache:
+                self.client = VectorStore._client_cache[cache_key]
             else:
-                # 本地持久化儲存
-                persist = str(Path(settings.chroma_persist_dir).absolute())
-                self.client = chromadb.PersistentClient(path=persist)
-            VectorStore._client_cache[cache_key] = self.client
+                if settings.vector_store_type == "http":
+                    self.client = chromadb.HttpClient(
+                        host=settings.chroma_host,
+                        port=settings.chroma_port,
+                    )
+                else:
+                    # 本地持久化儲存
+                    persist = str(Path(settings.chroma_persist_dir).absolute())
+                    self.client = chromadb.PersistentClient(path=persist)
+                VectorStore._client_cache[cache_key] = self.client
 
         # 取得或建立 collection，使用餘弦相似度作為距離度量
         self.collection = self.client.get_or_create_collection(
@@ -48,6 +51,7 @@ class VectorStore:
         )
 
     MAX_BATCH_SIZE = 4161  # ChromaDB 批次寫入上限
+    DISTANCE_THRESHOLD = 0.5  # 相似度門檻（餘弦距離，越小越相關）
 
     def add_chunks(self, chunks: list[Chunk], embeddings: list[list[float]] | None = None):
         """Insert chunks into the vector store in batches.
@@ -97,8 +101,13 @@ class VectorStore:
 
         # 將 ChromaDB 回傳的結果轉換為 Chunk 物件
         chunks: list[Chunk] = []
-        if result["ids"]:
+        if result["ids"] and result["ids"][0]:
             for i, doc_id in enumerate(result["ids"][0]):
+                distance = result["distances"][0][i] if result["distances"] else 0
+                # 過濾掉相關性過低的片段
+                if distance > self.DISTANCE_THRESHOLD:
+                    continue
+
                 chunks.append(
                     Chunk(
                         id=doc_id,
@@ -107,6 +116,10 @@ class VectorStore:
                     )
                 )
         return chunks
+
+    def reset(self):
+        """Reset the vector store by deleting and re-creating the collection."""
+        self.delete_collection()
 
     def delete_collection(self):
         """Drop the current collection and re-create it empty."""

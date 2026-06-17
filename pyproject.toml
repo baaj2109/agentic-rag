@@ -23,6 +23,7 @@ dependencies = [
     "rich>=13.0",
     "dspy>=3.2.1",
     "langfuse>=2.0",
+    "markitdown>=0.0.1",
 ]
 
 [project.optional-dependencies]

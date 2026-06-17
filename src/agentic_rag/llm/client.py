@@ -9,6 +9,7 @@ from openai import AsyncOpenAI as OpenAI
 
 from agentic_rag.config import settings
 from agentic_rag.tracing import get_tracer
+from agentic_rag.utils import retry
 
 
 def _debug_log(msg: str):
@@ -42,12 +43,14 @@ class LLMClient:
         """
         _debug_log(f"Using LLM provider: {self.provider}")
         if self.provider == "openai":
-            _debug_log(f"OpenAI API key: {settings.openai_api_key}")
-            return OpenAI(api_key=settings.openai_api_key)
+            key = settings.openai_api_key
+            _debug_log(f"OpenAI API key: ...{key[-4:]}" if key else "OpenAI API key: (not set)")
+            return OpenAI(api_key=key)
         if self.provider == "anthropic":
             from anthropic import AsyncAnthropic
-            _debug_log(f"Anthropic API key: {settings.anthropic_api_key}")
-            return AsyncAnthropic(api_key=settings.anthropic_api_key)
+            key = settings.anthropic_api_key
+            _debug_log(f"Anthropic API key: ...{key[-4:]}" if key else "Anthropic API key: (not set)")
+            return AsyncAnthropic(api_key=key)
         if self.provider == "ollama":
             # Ollama 提供相容 OpenAI 的 API 端點
             _debug_log(f"Ollama API key: ollama")
@@ -76,55 +79,19 @@ class LLMClient:
         Returns:
             dict with ``role``, ``content``, and optionally ``tool_calls``.
         """
-        kwargs: dict[str, Any] = dict(
-            model=self.model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
-        if tools:
-            kwargs["tools"] = tools
-
         start = time.time()
-        usage = None
-        # Anthropic 有獨立處理路徑（system prompt 分開傳）
-        if self.provider == "anthropic":
-            result = await self._generate_anthropic(**kwargs)
-        else:
-            # OpenAI / Ollama 走同一套 API，最多重試 2 次
-            last_error = None
-            for attempt in range(3):
-                try:
-                    resp = await self._client.chat.completions.create(**kwargs)
-                    msg = resp.choices[0].message
-
-                    result = {"role": "assistant", "content": msg.content or ""}
-                    usage = None
-                    if resp.usage:
-                        usage = {
-                            "input": resp.usage.prompt_tokens,
-                            "output": resp.usage.completion_tokens,
-                        }
-                    if msg.tool_calls:
-                        result["tool_calls"] = [
-                            {
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                            }
-                            for tc in msg.tool_calls
-                        ]
-                    break
-                except Exception as e:
-                    last_error = e
-                    # 指數退避重試邏輯，應對網路波動或 API 限制
-                    if attempt < 2:
-                        wait = 2 ** attempt
-                        _debug_log(f"LLM API error (attempt {attempt + 1}/3): {e}, retrying in {wait}s")
-                        await asyncio.sleep(wait)
-                    else:
-                        _debug_log(f"LLM API failed after 3 attempts: {e}")
-                        result = {"role": "assistant", "content": f"[LLM API error after 3 attempts: {e}]"}
+        try:
+            result, usage = await self._generate_with_retry(
+                model=self.model,
+                messages=messages,
+                tools=tools,
+                temperature=temperature,
+                max_tokens=max_tokens
+            )
+        except Exception as e:
+            _debug_log(f"LLM API failed after retries: {e}")
+            result = {"role": "assistant", "content": f"[LLM API error after retries: {e}]"}
+            usage = None
 
         if usage:
             result["usage"] = usage
@@ -140,11 +107,91 @@ class LLMClient:
                 input={"messages": messages, "tools": tools},
                 output=result,
                 usage=usage,
-                metadata={"latency_ms": int((time.time() - start) * 1000)},
+                # metadata={"latency_ms": int((time.time() - start) * 1000)},
             )
             trace.end()
 
         return result
+
+    def _parse_raw_content(self, content: str) -> tuple[str, list[dict]]:
+        """Parse JSON tool call from content.
+
+        Args:
+            content: The raw text content from the LLM.
+
+        Returns:
+            Tuple of (cleaned_content, tool_calls_list).
+        """
+        import json
+        import re
+        import uuid
+
+        tool_calls = []
+        
+        # 尋找 JSON 區塊，格式: {"tool_call": {...}}
+        json_pattern = re.compile(r'\{"tool_call":\s*\{.*\}\}', re.DOTALL)
+        match = json_pattern.search(content)
+        
+        cleaned_content = content
+        if match:
+            json_str = match.group(0)
+            try:
+                data = json.loads(json_str)
+                tc = data["tool_call"]
+                
+                tool_calls.append({
+                    "id": str(uuid.uuid4()),
+                    "type": "function",
+                    "function": {
+                        "name": tc["name"],
+                        "arguments": json.dumps(tc["arguments"])
+                    }
+                })
+                cleaned_content = content.replace(json_str, "").strip()
+            except Exception as e:
+                _debug_log(f"Failed to parse tool call JSON: {e}")
+                
+        return cleaned_content.strip(), tool_calls
+
+    @retry(attempts=3, delay=2.0)
+    async def _generate_with_retry(self, **kwargs) -> tuple[dict, dict | None]:
+        """Internal generation method with retry decorator."""
+        usage = None
+        if self.provider == "anthropic":
+            result = await self._generate_anthropic(**kwargs)
+        else:
+
+            resp = await self._client.chat.completions.create(**kwargs)
+            msg = resp.choices[0].message
+
+            result = {"role": "assistant", "content": msg.content or ""}
+            if resp.usage:
+                usage = {
+                    "input": resp.usage.prompt_tokens,
+                    "output": resp.usage.completion_tokens,
+                }
+            
+            # 嘗試解析 tool_calls
+            tool_calls = []
+            if msg.tool_calls:
+                tool_calls = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                    }
+                    for tc in msg.tool_calls
+                ]
+            
+            # 如果沒有原生 tool_calls，嘗試從內容解析
+            if not tool_calls:
+                content, parsed_tool_calls = self._parse_raw_content(result["content"])
+                result["content"] = content
+                tool_calls = parsed_tool_calls
+                
+            if tool_calls:
+                result["tool_calls"] = tool_calls
+        return result, usage
 
     async def _generate_anthropic(self, **kwargs) -> dict:
         """Anthropic-specific generation path.
@@ -207,6 +254,7 @@ class EmbeddingClient:
             return None
         raise ValueError(f"Unsupported embedding provider: {self.provider}")
 
+    @retry(attempts=3, delay=2.0)
     async def embed(self, texts: list[str]) -> list[list[float]]:
         """Embed a list of text strings into float vectors.
 
@@ -234,7 +282,7 @@ class EmbeddingClient:
                 model=self.model,
                 input={"texts": texts},
                 output={"dimension": len(vectors[0]) if vectors else 0, "count": len(vectors)},
-                metadata={"latency_ms": int((time.time() - start) * 1000)},
+                # metadata={"latency_ms": int((time.time() - start) * 1000)},
             )
             trace.end()
 

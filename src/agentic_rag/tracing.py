@@ -1,8 +1,28 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from agentic_rag.config import settings
+
+# 用於識別潛在敏感資訊的 Regex 模式
+_PII_PATTERNS = {
+    "api_key": re.compile(r'(?:sk-|key-)[a-zA-Z0-9]{20,}', re.IGNORECASE),
+    "email": re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', re.IGNORECASE),
+}
+
+def _mask_pii(data: Any) -> Any:
+    """遞迴掃描並遮蔽資料中的 PII (個人隱私資訊)。"""
+    if isinstance(data, str):
+        masked = data
+        for name, pattern in _PII_PATTERNS.items():
+            masked = pattern.sub(f"[MASKED_{name.upper()}]", masked)
+        return masked
+    if isinstance(data, dict):
+        return {k: _mask_pii(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_mask_pii(i) for i in data]
+    return data
 
 
 class TracingClient:
@@ -51,10 +71,10 @@ class TracingClient:
         obs = lf.start_observation(
             name=name,
             as_type="trace",
-            input=input,
+            input=_mask_pii(input),
             metadata=metadata or {},
         )
-        self._observations.append(obs)
+        # 建立封裝對象，內部會處理 stack 管理
         return LangfuseObs(obs, self)
 
     def _start_child(
@@ -68,28 +88,14 @@ class TracingClient:
         usage_details: dict | None = None,
         metadata: dict | None = None,
     ) -> LangfuseObs | None:
-        """Create a child observation under a parent.
-
-        Args:
-            parent: Parent observation handle.
-            name: Name of the child observation.
-            as_type: Type of observation ("span" or "generation").
-            input: Input data.
-            output: Output data (if provided, ends the observation immediately).
-            model: Model name (for generations).
-            usage_details: Token usage (for generations).
-            metadata: Additional metadata.
-
-        Returns:
-            LangfuseObs | None: Child observation handle, or None if output was provided.
-        """
+        """Create a child observation under a parent."""
         if parent is None:
             return None
         kwargs: dict = {
             "name": name,
             "as_type": as_type,
-            "input": input,
-            "output": output,
+            "input": _mask_pii(input),
+            "output": _mask_pii(output),
             "metadata": metadata or {},
         }
         if as_type == "generation":
@@ -100,15 +106,17 @@ class TracingClient:
         obs = parent.start_observation(**kwargs)
         if output is not None:
             obs.end()
-        else:
-            self._observations.append(obs)
-        return LangfuseObs(obs, self) if output is None else None
+            return None
+        
+        return LangfuseObs(obs, self)
 
     async def ashutdown(self):
         """Flush and shut down the Langfuse client (sync flush in v4)."""
         lf = self._ensure()
         if lf:
             lf.flush()
+        # 清除所有殘留的觀測對象，防止記憶體洩漏
+        self._observations.clear()
 
 
 class LangfuseObs:
@@ -117,6 +125,8 @@ class LangfuseObs:
     def __init__(self, obs, client: TracingClient):
         self._obs = obs
         self._client = client
+        # 將自己加入 Client 的追蹤堆疊
+        client._observations.append(self)
 
     def generation(
         self,
@@ -157,10 +167,13 @@ class LangfuseObs:
         )
 
     def end(self, output: Any = None):
-        """結束這個 observation。"""
+        """結束這個 observation 並從堆疊中移除。"""
         if output is not None:
-            self._obs.update(output=output)
+            self._obs.update(output=_mask_pii(output))
         self._obs.end()
+        # 從堆疊中移除自己
+        if self in self._client._observations:
+            self._client._observations.remove(self)
 
 
 _TRACER = TracingClient()

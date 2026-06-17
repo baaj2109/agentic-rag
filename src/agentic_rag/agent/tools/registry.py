@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentic_rag.agent.tools import calculator, list_files, read_file, web_search
+from agentic_rag.agent.tools import calculator, list_files, read_file, web_search, tree
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
 from agentic_rag.config import settings
@@ -32,6 +32,7 @@ class ToolRegistry:
             "web_search": self.web_search,
             "list_files": self.list_files,
             "read_file": self.read_file,
+            "tree": self.tree,
         }
 
     def get_definitions(self) -> list[dict]:
@@ -76,6 +77,22 @@ class ToolRegistry:
                             },
                         },
                         "required": ["pattern"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "tree",
+                    "description": "Generate a visual tree representation of the directory structure. Use to visualize the project layout before exploring specific files.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "directory": {
+                                "type": "string",
+                                "description": "Subdirectory to visualize (optional — defaults to project root)",
+                            }
+                        },
                     },
                 },
             },
@@ -199,6 +216,7 @@ class ToolRegistry:
 
 ToolRegistry.calculator = staticmethod(calculator.calculator)
 ToolRegistry.list_files = staticmethod(list_files.list_files)
+ToolRegistry.tree = staticmethod(tree.tree)
 ToolRegistry.read_file = staticmethod(read_file.read_file)
 ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve

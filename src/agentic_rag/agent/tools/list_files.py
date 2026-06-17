@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from agentic_rag.config import settings
-
+from rich import print
 
 async def list_files(directory: str = "") -> str:
     """List files and directories in the project. Defaults to project root.
@@ -16,12 +17,20 @@ async def list_files(directory: str = "") -> str:
     """
     root = Path(settings.file_search_path).resolve()
     path = (root / directory if directory else root).resolve()
+    print(f"[bold green]search path[/bold green] [gray]{path}[/gray]")
     if not str(path).startswith(str(root) + "/") and path != root:
         return f"Error: Directory '{directory}' is outside the allowed search path."
     if not path.exists() or not path.is_dir():
         return f"Error: Directory '{path}' does not exist."
-    items = sorted(
-        f.name + ("/" if f.is_dir() else "")  # 目錄加上 / 方便區分檔案和資料夾
-        for f in path.iterdir()
-    )
-    return "\n".join(items) if items else "Directory is empty."
+
+    def _get_items(p: Path) -> list[str]:
+        return sorted(
+            f.name + ("/" if f.is_dir() else "")  # 目錄加上 / 方便區分檔案和資料夾
+            for f in p.iterdir()
+        )
+
+    try:
+        items = await asyncio.to_thread(_get_items, path)
+        return "\n".join(items) if items else "Directory is empty."
+    except Exception as e:
+        return f"Error listing directory: {e}"

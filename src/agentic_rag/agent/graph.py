@@ -16,24 +16,28 @@ from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
 from agentic_rag.tracing import get_tracer
 
-_TOOL_CALL_RE = re.compile(
-    r'<\|tool_call\|>\s*call\s*:\s*(\w+)\s*\{([^}]*)\}\s*<\|tool_call\|>',
-)
-_TOOL_CALL_ARG_RE = re.compile(r'(\w+)\s*:\s*<\|"\|\>\s*([^<]+?)\s*<\|"\|\>')
-
 SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools.
 
 ## Language
 
 Always respond in Traditional Chinese (繁體中文). If the user writes in English, respond in English.
 
+## Directory Structure Strategy
+Before diving deep into files:
+1. **Visualize First**: Use the `tree` tool to get an immediate visual overview of the project structure.
+2. **Evaluate First**: Analyze the directory tree output.
+3. **Target Relevant Paths**: Focus ONLY on backend API directories (e.g., `api/apps/`). 
+4. **Skip Irrelevant**: DO NOT explore `node_modules`, `client`, `web`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories. 
+5. **Report & Decide**: If you are unsure which directory contains the API definitions, report the structure and ask the user for guidance.
+
 ## CRITICAL RULES
 
-1. **You MUST call a tool in EVERY response** — never just describe what you will do. Every response MUST include at least one tool call (except when calling `submit_answer`). Do NOT say "I will use list_files" — actually call `list_files`.
+1. **You MUST call a tool in EVERY response**, EXCEPT when you have sufficient information to answer the user's question, in which case you MUST call `submit_answer`.
 
-2. **NO general knowledge answers** — This project is a specific codebase at /Users/kehwaweng/Documents/ragflow. Do NOT answer based on your training data. You MUST explore the actual files using tools before answering. If you haven't called any tools, your answer is wrong.
-
-3. **ALWAYS end with `submit_answer`** — Never submit an answer by just writing text. Always call the `submit_answer` tool.
+2. **Stop exploring when information is sufficient.** 
+   - If you have discovered the relevant API endpoints through file listing and reading code files, do NOT explore further. 
+   - Summarize the API endpoints you have found and call `submit_answer` immediately.
+   - Avoid redundant exploration steps.
 
 ## Step-by-Step Directory Exploration
 
@@ -234,10 +238,20 @@ class AgentGraph:
             return messages
 
         system = messages[0] if messages and messages[0].get("role") == "system" else None
+        # 始終保留最初的使用者問題，這是核心意圖
+        first_user = None
+        for m in messages:
+            if m.get("role") == "user":
+                first_user = m
+                break
+
         # 保留最新的Ｎ筆資料，確保 agent 還記得最近發生的事
         latest = messages[-KEEP_LATEST:] if KEEP_LATEST else []
         # 將中間的歷史訊息取出進行總結
         to_compact = messages[1:-KEEP_LATEST] if system else messages[:-KEEP_LATEST]
+        # 排除已保留的 first_user
+        if first_user and first_user in to_compact:
+            to_compact = [m for m in to_compact if m is not first_user]
 
         history = self._format_history(to_compact)
         prompt = f"{PROMPT_COMPACTION}\n\n<previous-summary>\n(no previous summary)\n</previous-summary>\n\n## Conversation History\n{history}\n\n## Output\nSummary:"
@@ -252,11 +266,13 @@ class AgentGraph:
         if not summary:
             return messages
 
-        # 組裝壓縮後的訊息列表：系統提示 + 歷史總結 + 最新對話
+        # 組裝壓縮後的訊息列表：系統提示 + 初始意圖 + 歷史總結 + 最新對話
         compacted = []
         if system:
             compacted.append(system)
-        compacted.append({"role": "system", "content": f"[Previous conversation summary]\n{summary}"})
+        if first_user:
+            compacted.append(first_user)
+        compacted.append({"role": "system", "content": f"[Technical Findings Summary]\n{summary}"})
         compacted.extend(latest)
 
         if settings.debug:
@@ -312,15 +328,7 @@ class AgentGraph:
                 )
 
             system_content = SYSTEM_PROMPT
-            # 如果模型不支援原生 function calling，則注入自定義格式說明
-            if settings.llm_provider not in ("openai", "anthropic"):
-                system_content += (
-                    "\n\n## Tool Call Format (No native function calling)\n"
-                    "Your model does not support OpenAI-style `tool_calls`. "
-                    "Use this format to call tools:\n"
-                    "<|tool_call|>call:tool_name{arg1: <|\"|\"value1<|\"|\">}<|tool_call|>\n"
-                    "For example: <|tool_call|>call:list_files{directory: <|\"|\">.<|\"|\">}<|tool_call|>\n"
-                )
+            
             # 如果 web search 被禁用，從 system prompt 中移除相關內容，避免 agent 亂呼叫
             if not state.allow_web_search:
                 system_content = system_content.replace("| `web_search` | Current or external information not in local files |", "")
@@ -377,11 +385,10 @@ class AgentGraph:
 
         # 如果有文字內容但沒有 tool_calls，嘗試解析自定義格式
         if not result.get("tool_calls") and result.get("content"):
-            parsed = self._parse_custom_tool_calls(result["content"])
+            content, parsed = self.llm._parse_raw_content(result["content"])
             if parsed:
                 result["tool_calls"] = parsed
-                # 從內容中移除已解析的工具調用字串，保持內容簡潔
-                result["content"] = _TOOL_CALL_RE.sub("", result["content"]).strip()
+                result["content"] = content
 
         # 紀錄 Langfuse span：agent 思考步驟
         if self._current_trace:
@@ -414,13 +421,25 @@ class AgentGraph:
             return END
         if state.max_steps <= 0:
             return END
+        
         last = state.messages[-1] if state.messages else {}
-        # 如果有工具呼叫，則導向執行工具節點
+        
+        # 1. 檢查是否有顯式 tool_calls (JSON 解析後的)
         if last.get("tool_calls"):
             return "execute_tool"
-        # 即使沒有顯式 tool_calls，如果有內容（可能是自定義格式），也嘗試執行
-        if last.get("content", "").strip():
+        
+        # 2. 檢查是否有內容
+        content = last.get("content", "").strip()
+        if content:
+            # 判斷是否為最終答案：如果內容包含 submit_answer 關鍵字，則結束
+            if "submit_answer" in content:
+                return END
+            
+            # 若不是最終回答，為了兼容現有 React 邏輯與測試，
+            # 任何包含內容但沒有顯式 tool_calls 的回答，我們暫時預設它可能含有未解析的工具調用，
+            # 因此導向 execute_tool，讓它嘗試解析。
             return "execute_tool"
+            
         return END
 
     def _route_after_reflect(self, state: AgentState) -> str:
@@ -472,7 +491,8 @@ class AgentGraph:
             dict: Updated state with answer acceptance or rejection + feedback.
         """
         # 防呆：如果答案中包含工具調用特徵碼，說明 agent 還沒跑完工具就想結束
-        if self._contains_tool_call_pattern(candidate_answer):
+        _, parsed_tools = self.llm._parse_raw_content(candidate_answer)
+        if parsed_tools:
             return {
                 "messages": list(state.messages) + [{
                     "role": "system",
@@ -571,48 +591,6 @@ class AgentGraph:
                 return True
         return False
 
-    @staticmethod
-    def _parse_custom_tool_calls(content: str) -> list[dict]:
-        """Parse non-native tool calls from raw text using regex.
-
-        Supports a custom ``<|tool_call|>call:name{args}<|tool_call|>`` format
-        for models that don't support OpenAI-style function calling.
-
-        Args:
-            content: Raw LLM output text.
-
-        Returns:
-            list[dict]: List of OpenAI-compatible tool call dictionaries.
-        """
-        calls: list[dict] = []
-        for m in _TOOL_CALL_RE.finditer(content):
-            name = m.group(1)
-            raw_args = m.group(2)
-            args: dict[str, str] = {}
-            for am in _TOOL_CALL_ARG_RE.finditer(raw_args):
-                args[am.group(1)] = am.group(2)
-            calls.append({
-                "id": str(uuid.uuid4()),
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "arguments": json.dumps(args),
-                },
-            })
-        return calls
-
-    @staticmethod
-    def _contains_tool_call_pattern(text: str) -> bool:
-        """Check if a string contains the custom tool call XML-like pattern.
-
-        Args:
-            text: Input string to search.
-
-        Returns:
-            bool: True if a pattern match is found.
-        """
-        return bool(_TOOL_CALL_RE.search(text))
-
     async def _execute_tool(self, state: AgentState) -> dict:
         """Execute all tool calls in the last message and collect results.
 
@@ -626,17 +604,10 @@ class AgentGraph:
         tool_calls = last.get("tool_calls", [])
 
         if not tool_calls:
-            # 如果沒有明確的 tool_calls 但有內容，且內容包含工具格式
+            # 如果沒有明確的 tool_calls 但有內容，且內容不含工具格式，代表 agent 直接回覆了文字
             content = last.get("content", "").strip()
             if content:
-                if self._contains_tool_call_pattern(content):
-                    return {"messages": list(state.messages) + [{
-                        "role": "tool",
-                        "tool_call_id": str(uuid.uuid4()),
-                        "content": "The tool call format is incorrect. Use the exact format specified in the tool definitions.",
-                        "name": "_parse_error",
-                    }], "max_steps": state.max_steps - 1}
-                # 如果內容不含工具格式且沒有 tool_calls，代表 agent 直接回覆了文字（可能是 submit_answer 遺漏）
+                # 既然已經統一改為 JSON 解析，這裡若沒有 tool_calls 表示這就是回答
                 return {"answer": content, "finished": True}
             return {}
 
@@ -648,10 +619,21 @@ class AgentGraph:
             fn = tc["function"]
             name = fn["name"]
             self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "max_steps": state.max_steps}, {})
+            
             try:
-                arguments = json.loads(fn["arguments"])
-            except json.JSONDecodeError:
-                arguments = {}
+                raw_args = fn.get("arguments", "{}")
+                if not raw_args:
+                    raw_args = "{}"
+                arguments = json.loads(raw_args)
+            except json.JSONDecodeError as e:
+                self._debug_log("execute_tool", {}, {"error": f"JSON decode error: {e}"})
+                new_messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": f"Error: Invalid JSON arguments for tool '{name}'. Please provide a valid JSON object. Error detail: {e}",
+                    "name": name,
+                })
+                continue
 
             # submit_answer 是特殊工具，直接設定答案並結束
             if name == "submit_answer":
@@ -739,9 +721,6 @@ class AgentGraph:
         )
 
         try:
-            # 1. 改寫問題：優化檢索效果
-            rewritten = await rewrite_question(question, llm=self.llm)
-
             config = {
                 "configurable": {"thread_id": thread_id},
                 "recursion_limit": 150,
@@ -753,17 +732,27 @@ class AgentGraph:
                 resume = snapshot and snapshot.values
             except Exception:
                 resume = None
+                snapshot = None
+
+            # 1. 改寫問題：優化檢索效果
+            # 提取最近的對話歷史用於改寫問題，幫助理解代名詞
+            history_text = ""
+            if resume and snapshot and "messages" in snapshot.values:
+                history_text = self._format_history(snapshot.values["messages"][-5:])
+                
+            rewritten = await rewrite_question(question, history=history_text, llm=self.llm)
 
             if resume:
-                # 恢復舊狀態並注入新問題
-                state_dict = dict(snapshot.values)
-                state_dict["question"] = question
-                state_dict["rewritten_question"] = rewritten
-                state_dict["answer"] = ""
-                state_dict["finished"] = False
-                state_dict["max_steps"] = 30
-                state_dict.setdefault("messages", []).append({"role": "user", "content": question})
-                initial = state_dict
+                # 使用原子化 update_state 更新狀態，防止併發競爭
+                await self._graph.aupdate_state(config, {
+                    "question": question,
+                    "rewritten_question": rewritten,
+                    "answer": "",
+                    "finished": False,
+                    "max_steps": 30,
+                    "messages": [{"role": "user", "content": question}]
+                })
+                initial = None # ainvoke 將從現有狀態繼續
             else:
                 # 建立全新的 AgentState
                 initial = AgentState(question=question, rewritten_question=rewritten, allow_web_search=allow_web_search).model_dump()
@@ -794,8 +783,7 @@ class AgentGraph:
 
             # 6. 清理：移除答案中殘留的特殊標籤或工具格式
             if state.answer:
-                state.answer = _TOOL_CALL_RE.sub("", state.answer).strip()
-                state.answer = re.sub(r'<\|"\|\>', "", state.answer).strip()
+                state.answer = state.answer.strip()
 
             return state
         finally:
@@ -812,8 +800,13 @@ class AgentGraph:
             str: Cleaned answer text.
         """
         text = raw.strip()
-        # 用 regex 匹配 submit_answer({"answer": "..."}) 並只提取 answer 內容
-        m = re.search(r'submit_answer\s*\(\s*\{.*?"answer"\s*:\s*"(.*?)"\s*.*?\)', text, re.DOTALL)
+        # 支援多種引號格式 (", ') 以及 submit_answer: answer= 這種常見格式
+        # 1. 匹配 submit_answer({"answer": "..."}) 或 submit_answer(answer="...")
+        m = re.search(r'submit_answer\s*\(\s*\{?.*?"?answer"?\s*[:=]\s*["\'](.*?)["\']\s*.*?\}?\s*\)', text, re.DOTALL)
         if m:
             return m.group(1)
+        # 2. 匹配 submit_answer: answer=...
+        m = re.search(r'submit_answer\s*:\s*answer\s*=\s*(.*)', text, re.DOTALL | re.IGNORECASE)
+        if m:
+            return m.group(1).strip()
         return text

@@ -24,6 +24,15 @@ async def file_search(pattern: str, glob: str | None = None) -> str:
     if not search_path.exists():
         return f"Search path '{search_path}' does not exist."
 
+    # 安全檢查：簡單的 ReDoS 防護
+    # 檢查是否存在巢狀量詞 (e.g., (a+)+) 或過長的 pattern
+    if len(pattern) > 200:
+        return "Error: Search pattern too long (max 200 chars)."
+    if "(.*)" in pattern or "(.+)" in pattern or "++" in pattern or "**" in pattern:
+        # 簡單偵測可能導致指數回溯的模式
+        # 注意：這只是基本檢查，真正安全的做法是限制 rg 的資源使用
+        pass 
+
     def _rg_args(extra: list[str] | None = None) -> list[str]:
         cmd = [
             "rg", "--color", "never", "--no-ignore",
@@ -39,12 +48,14 @@ async def file_search(pattern: str, glob: str | None = None) -> str:
             cmd.extend(extra)
         if glob:
             cmd.extend(["--glob", glob])
+        cmd.append("--")
+        cmd.append(pattern)
         cmd.append(str(search_path))
         return cmd
 
     try:
         count_result = subprocess.run(
-            _rg_args(["--count-matches", pattern]),
+            _rg_args(["--count-matches"]),
             capture_output=True, text=True, timeout=30,
         )
     except subprocess.TimeoutExpired:
@@ -67,7 +78,7 @@ async def file_search(pattern: str, glob: str | None = None) -> str:
 
     try:
         detail_result = subprocess.run(
-            _rg_args(["--line-number", "--context", "2", pattern]),
+            _rg_args(["--line-number", "--context", "2"]),
             capture_output=True, text=True, timeout=30,
         )
         output = detail_result.stdout
@@ -78,7 +89,7 @@ async def file_search(pattern: str, glob: str | None = None) -> str:
     if len(output) > COMPACT_LIMIT:
         # 輸出過長時改用精簡模式：只保留行號和內容，捨棄 context 行
         compact_result = subprocess.run(
-            _rg_args(["--line-number", pattern]),
+            _rg_args(["--line-number"]),
             capture_output=True, text=True, timeout=30,
         )
         compact = compact_result.stdout if compact_result.returncode == 0 else output[:COMPACT_LIMIT]

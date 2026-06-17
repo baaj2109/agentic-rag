@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     )
 
     # === LLM 設定 ===
-    llm_provider: str = "ollama"         # openai / anthropic / ollama
+    llm_provider: str = "openai"         # openai / anthropic / ollama
     llm_model: str = "gpt-4o"
 
     openai_api_key: str = ""
@@ -41,7 +41,6 @@ class Settings(BaseSettings):
     postgres_uri: str = ""
 
     # === 檔案搜尋路徑（Agent 可在哪個目錄下找檔案） ===
-    #file_search_path: str = "."
     file_search_path: str = "/Users/kehwaweng/Documents/ragflow"
     file_search_glob: str = "**/*"
 
@@ -52,7 +51,7 @@ class Settings(BaseSettings):
     debug: bool = False
 
     # === Langfuse 觀測（LLM 可觀測性） ===
-    langfuse_enabled: bool = False
+    langfuse_enabled: bool = True
     langfuse_secret_key: str = ""
     langfuse_public_key: str = ""
     langfuse_host: str = "https://cloud.langfuse.com"

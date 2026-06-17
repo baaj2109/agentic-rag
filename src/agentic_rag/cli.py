@@ -106,18 +106,31 @@ def chat():
     graph = AgentGraph()
     thread_id = "chat_session"
 
-    while True:
-        question = Prompt.ask("\n[bold cyan]You[/bold cyan]")
-        if question.lower() in ("exit", "quit"):
-            break
-        if not question.strip():
-            console.print("[red]Please enter a question[/red]")
-            continue
+    try:
+        while True:
+            question = Prompt.ask("\n[bold cyan]You[/bold cyan]")
+            if question.lower() in ("exit", "quit"):
+                break
+            if not question.strip():
+                console.print("[red]Please enter a question[/red]")
+                continue
 
-        with console.status("[bold green]Thinking..."):
-            result = asyncio.run(graph.query(question, thread_id=thread_id))
-
-        console.print(Panel(Markdown(result.answer), title="[bold green]Assistant[/bold green]"))
+            try:
+                with console.status("[bold green]Thinking..."):
+                    result = asyncio.run(graph.query(question, thread_id=thread_id))
+                console.print(Panel(Markdown(result.answer), title="[bold green]Assistant[/bold green]"))
+            except Exception as e:
+                console.print(f"[bold red]Error during thinking:[/bold red] {e}")
+                if settings.debug:
+                    import traceback
+                    traceback.print_exc()
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Session interrupted.[/yellow]")
+    finally:
+        # 確保追蹤日誌在退出前上傳
+        with console.status("[gray]Flushing telemetry...[/gray]"):
+            asyncio.run(graph._tracer.ashutdown())
+        console.print("[gray]Goodbye![/gray]")
 
 
 @app.command()
