@@ -2,6 +2,40 @@ from __future__ import annotations
 
 import asyncio
 import math
+import ast
+
+
+def _verify_expression(node: ast.AST, allowed_funcs: dict, allowed_names: dict):
+    """Recursively verify that the AST node is safe to evaluate."""
+    if isinstance(node, ast.Expression):
+        _verify_expression(node.body, allowed_funcs, allowed_names)
+    elif isinstance(node, ast.BinOp):
+        _verify_expression(node.left, allowed_funcs, allowed_names)
+        _verify_expression(node.right, allowed_funcs, allowed_names)
+        # 限制指數運算，防止 CPU 耗盡
+        if isinstance(node.op, ast.Pow):
+            if isinstance(node.right, ast.Constant) and isinstance(node.right.value, (int, float)):
+                if node.right.value > 1000:
+                    raise ValueError("Exponent too large (max 1000).")
+    elif isinstance(node, ast.UnaryOp):
+        _verify_expression(node.operand, allowed_funcs, allowed_names)
+    elif isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) or node.func.id not in allowed_funcs:
+            raise ValueError(f"Function '{getattr(node.func, 'id', 'unknown')}' is not allowed.")
+        for arg in node.args:
+            _verify_expression(arg, allowed_funcs, allowed_names)
+    elif isinstance(node, ast.Name):
+        if node.id not in allowed_names and node.id not in allowed_funcs:
+            raise ValueError(f"Variable or constant '{node.id}' is not allowed.")
+    elif isinstance(node, ast.Constant):
+        # Python 3.8+ uses ast.Constant for all literals
+        if not isinstance(node.value, (int, float, complex)):
+            raise ValueError("Only numeric constants are allowed.")
+    elif isinstance(node, (ast.Num, ast.UnaryOp, ast.BinOp)):
+        # Legacy support for older Python versions
+        pass
+    else:
+        raise ValueError(f"Operation '{type(node).__name__}' is not allowed.")
 
 
 async def calculator(expression: str) -> str:
@@ -21,17 +55,28 @@ async def calculator(expression: str) -> str:
     if len(expression) > 500:
         return "Error: Expression too long (max 500 chars)."
 
-    safe = expression.replace("^", "**")  # 將 ^ 轉為 Python 的擴冪運算
-    allowed = {
+    safe_expr = expression.replace("^", "**")
+    
+    allowed_funcs = {
         "abs": abs, "round": round, "min": min, "max": max, "sum": sum,
-        "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos,
+        "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+        "log": math.log, "log10": math.log10, "exp": math.exp,
+    }
+    allowed_names = {
         "pi": math.pi, "e": math.e,
     }
 
     try:
-        # 將 eval 移至 thread 執行，避免阻塞 Event Loop
-        # 注意：雖然 eval 已限制 builtins，但在多執行緒中執行大型計算仍需小心資源耗盡
-        result = await asyncio.to_thread(eval, safe, {"__builtins__": {}}, allowed)
+        # 1. 解析為 AST
+        tree = ast.parse(safe_expr, mode='eval')
+        
+        # 2. 驗證 AST 安全性
+        _verify_expression(tree, allowed_funcs, allowed_names)
+        
+        # 3. 執行運算
+        # 即使通過了 AST 驗證，我們依然在 restricted globals 中執行
+        allowed = {**allowed_funcs, **allowed_names}
+        result = await asyncio.to_thread(eval, safe_expr, {"__builtins__": {}}, allowed)
         return str(result)
     except Exception as e:
         return f"Error: {e}"
