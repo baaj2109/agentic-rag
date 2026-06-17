@@ -252,8 +252,15 @@ class AgentGraph:
         if first_user and first_user in to_compact:
             to_compact = [m for m in to_compact if m is not first_user]
 
+        # 嘗試尋找上一次的摘要，用於累加知識
+        prev_summary = "(no previous summary)"
+        for m in reversed(messages):
+            if m.get("role") == "system" and "[Technical Findings Summary]" in (m.get("content") or ""):
+                prev_summary = m["content"].replace("[Technical Findings Summary]\n", "").strip()
+                break
+
         history = self._format_history(to_compact)
-        prompt = f"{PROMPT_COMPACTION}\n\n<previous-summary>\n(no previous summary)\n</previous-summary>\n\n## Conversation History\n{history}\n\n## Output\nSummary:"
+        prompt = f"{PROMPT_COMPACTION}\n\n<previous-summary>\n{prev_summary}\n</previous-summary>\n\n## Conversation History\n{history}\n\n## Output\nSummary:"
         
         # 呼叫 LLM 進行總結
         result = await self.llm.generate(

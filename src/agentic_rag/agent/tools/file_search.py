@@ -24,18 +24,30 @@ async def file_search(pattern: str, glob: str | None = None) -> str:
     if not search_path.exists():
         return f"Search path '{search_path}' does not exist."
 
-    # 安全檢查：簡單的 ReDoS 防護
-    # 檢查是否存在巢狀量詞 (e.g., (a+)+) 或過長的 pattern
+    # 安全檢查：強化的 ReDoS 防護
     if len(pattern) > 200:
         return "Error: Search pattern too long (max 200 chars)."
-    if "(.*)" in pattern or "(.+)" in pattern or "++" in pattern or "**" in pattern:
-        # 簡單偵測可能導致指數回溯的模式
-        # 注意：這只是基本檢查，真正安全的做法是限制 rg 的資源使用
-        pass 
+    
+    # 檢查 branch (alternations) 數量
+    if pattern.count('|') > 10:
+        return "Error: Too many alternations in regex pattern."
+    
+    # 檢查巢狀括號深度
+    depth = 0
+    max_depth = 0
+    for char in pattern:
+        if char == '(':
+            depth += 1
+            max_depth = max(max_depth, depth)
+        elif char == ')':
+            depth -= 1
+    if max_depth > 5:
+        return "Error: Regex pattern too complex (nested depth > 5)."
 
     def _rg_args(extra: list[str] | None = None) -> list[str]:
         cmd = [
             "rg", "--color", "never", "--no-ignore",
+            "--max-columns", "500",  # 防止長行消耗過多資源
             # 排除建置產出和第三方套件目錄，避免雜訊
             "--glob", "!**/node_modules/**",
             "--glob", "!**/__pycache__/**",
