@@ -1,36 +1,34 @@
 from __future__ import annotations
 
 from pathlib import Path
+from rich import print
 from agentic_rag.config import settings
 
-def _tree_format(path: Path, prefix: str = "", level: int = 0, max_level: int = 2) -> str:
-    """Generate a visual tree representation of the directory."""
-    if level > max_level:
-        return ""
+def _get_directory_tree(base_path: Path, max_depth: int = 3) -> str:
+    """一次產生限定深度的樹狀結構"""
+    def _render(path: Path, current_depth: int) -> list[str]:
+        if current_depth > max_depth:
+            return ["  " * current_depth + "... (過深已隱藏)"]
         
-    tree_str = ""
-    # 忽略無關的目錄
-    ignore = {"__pycache__", ".venv", ".git", ".pytest_cache", ".ruff_cache"}
-    
-    try:
-        items = sorted(
-            [f for f in path.iterdir() if f.name not in ignore],
-            key=lambda x: (not x.is_dir(), x.name)
-        )
-    except PermissionError:
-        return ""
+        lines = []
+        try:
+            # We must use sorted() as in the original snippet, or keep it deterministic
+            for item in sorted(path.iterdir()):
+                # 跳過隱藏檔案或常見忽略資料夾
+                if item.name.startswith('.') or item.name in ['__pycache__', 'node_modules', 'venv']:
+                    continue
+                
+                indent = "  " * current_depth
+                if item.is_dir():
+                    lines.append(f"{indent}📁 {item.name}/")
+                    lines.extend(_render(item, current_depth + 1))
+                else:
+                    lines.append(f"{indent}📄 {item.name}")
+        except PermissionError:
+            pass
+        return lines
 
-    for i, item in enumerate(items):
-        is_last = (i == len(items) - 1)
-        connector = "└── " if is_last else "├── "
-        
-        tree_str += f"{prefix}{connector}{item.name}{'/' if item.is_dir() else ''}\n"
-        
-        if item.is_dir():
-            extension = "    " if is_last else "│   "
-            tree_str += _tree_format(item, prefix + extension, level + 1, max_level)
-            
-    return tree_str
+    return "\n".join(_render(base_path, 0))
 
 async def tree(directory: str = "") -> str:
     """Generate a visual tree representation of the directory structure.
@@ -48,5 +46,8 @@ async def tree(directory: str = "") -> str:
         return "Error: Directory is outside the allowed search path."
     if not path.exists() or not path.is_dir():
         return f"Error: Directory '{path}' does not exist."
-
-    return f"{path.name}/\n" + _tree_format(path)
+    
+    tree = f"{path.name}/\n" + _get_directory_tree(path)
+    if settings.debug:
+        print(f"\n\n [bold green]tree tool result[/bold green]:\n {tree}\n\n")
+    return tree

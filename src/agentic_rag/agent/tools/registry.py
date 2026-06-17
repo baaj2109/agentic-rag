@@ -84,13 +84,13 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "tree",
-                    "description": "Generate a visual tree representation of the directory structure. Use to visualize the project layout before exploring specific files.",
+                    "description": "Generate a detailed, visual hierarchical tree of directory structure. CALL THIS FIRST when exploring a new codebase or directory to understand the layout.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "directory": {
                                 "type": "string",
-                                "description": "Subdirectory to visualize (optional — defaults to project root)",
+                                "description": "Subdirectory path relative to project root (optional).",
                             }
                         },
                     },

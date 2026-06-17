@@ -24,11 +24,10 @@ Always respond in Traditional Chinese (繁體中文). If the user writes in Engl
 
 ## Directory Structure Strategy
 Before diving deep into files:
-1. **Visualize First**: Use the `tree` tool to get an immediate visual overview of the project structure.
+1. **Visualize First**: You MUST call the `tree` tool to get an immediate visual overview of the project structure.
 2. **Evaluate First**: Analyze the directory tree output.
-3. **Target Relevant Paths**: Focus ONLY on backend API directories (e.g., `api/apps/`). 
-4. **Skip Irrelevant**: DO NOT explore `node_modules`, `client`, `web`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories. 
-5. **Report & Decide**: If you are unsure which directory contains the API definitions, report the structure and ask the user for guidance.
+3. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories. 
+4. **Report & Decide**: If you are unsure which directory contains targets, report the structure and ask the user for guidance.
 
 ## CRITICAL RULES
 
@@ -459,7 +458,7 @@ class AgentGraph:
         return "agent"
 
     async def _reflect(self, state: AgentState) -> dict:
-        self._debug_log("reflect", {"answer": state.answer, "finished": state.finished}, {})
+        self._debug_log("reflect", {"message":state.messages,"answer": state.answer, "finished": state.finished}, {})
         if not (state.finished and state.answer):
             self._debug_log("reflect", {}, {"skipped": "no answer"})
             return {}
