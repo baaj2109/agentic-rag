@@ -31,7 +31,7 @@ def _verify_expression(node: ast.AST, allowed_funcs: dict, allowed_names: dict):
         # Python 3.8+ uses ast.Constant for all literals
         if not isinstance(node.value, (int, float, complex)):
             raise ValueError("Only numeric constants are allowed.")
-    elif isinstance(node, (ast.Num, ast.UnaryOp, ast.BinOp)):
+    elif isinstance(node, (ast.Constant, ast.UnaryOp, ast.BinOp)):
         # Legacy support for older Python versions
         pass
     else:
