@@ -22,7 +22,7 @@ SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have ac
 
 ## Language
 
-Always respond in Traditional Chinese (繁體中文). If the user writes in English, respond in English.
+You MUST strictly output Traditional Chinese (繁體中文) for all non-English responses. DO NOT use Simplified Chinese characters under any circumstances. If the user writes in English, respond in English.
 
 ## Directory Structure Strategy
 Before diving deep into files:
