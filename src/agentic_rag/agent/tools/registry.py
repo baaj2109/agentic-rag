@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentic_rag.agent.tools import calculator, list_files, read_file, web_search, tree
+from agentic_rag.agent.tools import calculator, list_files, read_file, web_search, tree, set_base_path, get_base_path, ask_user
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
 from agentic_rag.config import settings
@@ -33,6 +33,9 @@ class ToolRegistry:
             "list_files": self.list_files,
             "read_file": self.read_file,
             "tree": self.tree,
+            "set_base_path": self.set_base_path,
+            "get_base_path": self.get_base_path,
+            "ask_user": self.ask_user,
         }
 
     def get_definitions(self) -> list[dict]:
@@ -171,6 +174,60 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "set_base_path",
+                    "description": "Change the base directory for all file operations. Use this when you need to explore a different project or if the user explicitly asks to switch directories.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "Absolute path to the new base directory.",
+                            }
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "ask_user",
+                    "description": "Ask the user a question to get permission, clarification, or missing information. Use this before performing sensitive operations like switching project directories. Can provide a list of options for the user to select.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "description": "The question to ask the user.",
+                            },
+                            "options": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Optional list of choices for the user to select from.",
+                            },
+                            "allow_other": {
+                                "type": "boolean",
+                                "description": "Whether to allow the user to input a custom response if options are provided.",
+                            },
+                        },
+                        "required": ["question"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_base_path",
+                    "description": "Get the current base directory used for file-based tool calls. CALL THIS whenever the user asks for the current path or directory. DO NOT attempt to find this information by reading source files like settings.py or config files.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "read_file",
                     "description": "Read the full contents of a file. Use after list_files to inspect README, config files, source code, or any file by path. If the file is large, use offset to read in chunks.",
                     "parameters": {
@@ -195,12 +252,13 @@ class ToolRegistry:
             },
         ]
 
-    async def execute(self, name: str, arguments: dict[str, Any]) -> str:
+    async def execute(self, name: str, arguments: dict[str, Any], file_search_path: str | None = None) -> str:
         """Execute a tool by name with the given arguments.
 
         Args:
             name: The name of the tool to execute.
             arguments: Dictionary of keyword arguments for the tool.
+            file_search_path: Optional base path override for file tools.
 
         Returns:
             str: The output of the tool execution, or an error message.
@@ -208,6 +266,11 @@ class ToolRegistry:
         fn = self._tools.get(name)
         if not fn:
             return f"Error: unknown tool '{name}'"
+        
+        # Inject file_search_path for relevant tools
+        if name in ("list_files", "read_file", "file_search", "tree", "get_base_path"):
+            arguments["base_path"] = file_search_path
+
         try:
             return await fn(**arguments)
         except Exception as e:
@@ -217,6 +280,9 @@ class ToolRegistry:
 ToolRegistry.calculator = staticmethod(calculator.calculator)
 ToolRegistry.list_files = staticmethod(list_files.list_files)
 ToolRegistry.tree = staticmethod(tree.tree)
+ToolRegistry.set_base_path = staticmethod(set_base_path.set_base_path)
+ToolRegistry.get_base_path = staticmethod(get_base_path.get_base_path)
+ToolRegistry.ask_user = staticmethod(ask_user.ask_user)
 ToolRegistry.read_file = staticmethod(read_file.read_file)
 ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve

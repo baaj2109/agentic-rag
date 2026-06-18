@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from typing import Any, Callable, Awaitable
+from pathlib import Path
 
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
@@ -26,8 +28,11 @@ Always respond in Traditional Chinese (繁體中文). If the user writes in Engl
 Before diving deep into files:
 1. **Visualize First**: You MUST call the `tree` tool to get an immediate visual overview of the project structure.
 2. **Evaluate First**: Analyze the directory tree output.
-3. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories. 
-4. **Report & Decide**: If you are unsure which directory contains targets, report the structure and ask the user for guidance.
+3. **Know Your Path**: If you are unsure of the current base directory, or if the user asks "Where are we?" or "What is the search path?", you MUST use the `get_base_path` tool immediately. DO NOT try to guess or search for this information in code files.
+4. **Strict Confirmation for Path Switching**: Under ALL circumstances, you MUST first use the `ask_user` tool to get explicit confirmation before calling the `set_base_path` tool. Even if the user explicitly tells you to "switch to [path]", you MUST ask for confirmation (e.g., "Confirming: Do you want me to switch the base directory to [path]?") before executing the actual switch. This is a non-bypassable security requirement.
+
+5. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories. 
+6. **Report & Decide**: If you are unsure which directory contains targets, report the structure and ask the user for guidance.
 
 ## CRITICAL RULES
 
@@ -125,11 +130,12 @@ class AgentGraph:
 
     _checkpointer = None
 
-    def __init__(self):
+    def __init__(self, on_ask_user: Callable[[str], Awaitable[str]] | None = None):
         # 初始化向量儲存、LLM 客戶端和工具註冊表
         self.store = VectorStore()
         self.llm = LLMClient()
         self.tools = ToolRegistry(vector_store=self.store)
+        self.on_ask_user = on_ask_user
         self._graph = self._build_graph()
         self._tracer = get_tracer()
         self._current_trace = None  # Langfuse trace for the current query
@@ -347,6 +353,9 @@ class AgentGraph:
                 )
 
             full_content = f"{system_content}\n\n{kb}"
+            if state.file_search_path:
+                full_content += f"\n\nCURRENT_SEARCH_PATH: {state.file_search_path}\nAll file-related tool calls will be relative to this path."
+            
             if search_instruction:
                 full_content += f"\n\n{search_instruction}"
 
@@ -657,8 +666,35 @@ class AgentGraph:
                 })
                 continue
 
+            # 硬性安全柵欄：切換路徑前必須有 ask_user 紀錄
+            if name == "set_base_path":
+                # 檢查最後一次 user 提問之後，是否有呼叫過 ask_user
+                has_asked = False
+                for m in reversed(state.messages):
+                    if m.get("role") == "tool" and m.get("name") == "ask_user":
+                        has_asked = True
+                        break
+                    if m.get("role") == "user":
+                        break
+                
+                if not has_asked:
+                    new_messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": f"Security Error: You cannot switch to '{arguments.get('path')}' without explicit user confirmation. You MUST call the `ask_user` tool first to ask for permission.",
+                        "name": name,
+                    })
+                    continue
+
             # 呼叫 ToolRegistry 執行具體工具邏輯
-            output = await self.tools.execute(name, arguments)
+            if name == "ask_user" and self.on_ask_user:
+                output = await self.on_ask_user(arguments.get("question", ""))
+            else:
+                output = await self.tools.execute(name, arguments, file_search_path=state.file_search_path)
+
+            # 動態更新工作路徑
+            if name == "set_base_path" and not output.startswith("Error"):
+                state.file_search_path = str(Path(arguments["path"]).resolve())
 
             # 紀錄 Langfuse span
             if self._current_trace:
@@ -685,6 +721,7 @@ class AgentGraph:
             "messages": new_messages,
             "retrieved_chunks": updated_chunks,
             "max_steps": state.max_steps - 1,
+            "file_search_path": state.file_search_path,
         }
         return result
 
@@ -708,18 +745,19 @@ class AgentGraph:
                 chunks.append(Chunk(content=block[:500], metadata={}))
         return chunks
 
-    async def query(self, question: str, thread_id: str = "default", allow_web_search: bool = True) -> AgentState:
+    async def query(self, question: str, thread_id: str = "default", allow_web_search: bool = True, file_search_path: str | None = None) -> AgentState:
         """Execute a full agentic RAG query loop.
 
         Args:
             question: The user's input question.
             thread_id: Unique identifier for the conversation thread.
             allow_web_search: Whether the agent is permitted to use the web_search tool.
+            file_search_path: Optional base path override for file tools.
 
         Returns:
             AgentState: The final state of the agent after completion or exhaustion.
         """
-        metadata = {"thread_id": thread_id, "allow_web_search": allow_web_search}
+        metadata = {"thread_id": thread_id, "allow_web_search": allow_web_search, "file_search_path": file_search_path}
         self._current_trace = self._tracer.start_trace(
             "agent_query",
             input=question,
@@ -756,12 +794,18 @@ class AgentGraph:
                     "answer": "",
                     "finished": False,
                     "max_steps": 30,
-                    "messages": [{"role": "user", "content": question}]
+                    "messages": [{"role": "user", "content": question}],
+                    "file_search_path": file_search_path
                 })
                 initial = None # ainvoke 將從現有狀態繼續
             else:
                 # 建立全新的 AgentState
-                initial = AgentState(question=question, rewritten_question=rewritten, allow_web_search=allow_web_search).model_dump()
+                initial = AgentState(
+                    question=question, 
+                    rewritten_question=rewritten, 
+                    allow_web_search=allow_web_search,
+                    file_search_path=file_search_path
+                ).model_dump()
 
             # 3. 執行圖任務：啟動 LangGraph 狀態機執行 agent → tool → reflect 循環
             final = await self._graph.ainvoke(initial, config)

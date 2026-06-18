@@ -6,7 +6,7 @@ from pathlib import Path
 from agentic_rag.config import settings
 
 
-async def file_search(pattern: str, glob: str | None = None) -> str:
+async def file_search(pattern: str, glob: str | None = None, base_path: str | None = None) -> str:
     """Search file contents with ripgrep, supports regex and glob filtering.
 
     First runs a count query to summarise matches per file, then retrieves
@@ -16,13 +16,19 @@ async def file_search(pattern: str, glob: str | None = None) -> str:
     Args:
         pattern: Regex pattern to search for (e.g. ``"manager\\.route"``).
         glob: Optional file glob filter (e.g. ``"*.py"``).
+        base_path: Optional base path override.
 
     Returns:
         Search summary with file-level match counts and context lines.
     """
-    search_path = Path(settings.file_search_path)
+    root = Path(base_path or settings.file_search_path).resolve()
+    search_path = Path(base_path or settings.file_search_path)
     if not search_path.exists():
         return f"Search path '{search_path}' does not exist."
+
+    # 安全檢查：確保搜尋路徑在允許範圍內
+    if not str(search_path).startswith(str(root) + "/") and search_path != root:
+        return f"Error: Search path is outside the current base search path ({root}). If you want to search this directory, please call `set_base_path(path='{search_path}')` first."
 
     # 安全檢查：強化的 ReDoS 防護
     if len(pattern) > 200:

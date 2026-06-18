@@ -21,12 +21,18 @@ console = Console()
 
 
 @app.command()
-def query(question: str, thread_id: str = "default", no_web_search: bool = typer.Option(False, "--no-web-search"), verbose: bool = typer.Option(False, "--verbose")):
+def query(
+    question: str, 
+    thread_id: str = "default", 
+    no_web_search: bool = typer.Option(False, "--no-web-search"), 
+    verbose: bool = typer.Option(False, "--verbose"),
+    path: str | None = typer.Option(None, "--path", help="Directory path to search")
+):
     """Ask a question to the agent."""
     async def _run():
         graph = AgentGraph()
         with console.status("[bold green]Thinking..."):
-            result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search)
+            result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search, file_search_path=path)
         console.print(Panel(Markdown(result.answer), title="Answer"))
         # 顯示 ReAct 追蹤：列出 assistant 的 tool call 和 tool 回傳結果
         if result.messages and verbose:
@@ -97,40 +103,66 @@ def reset():
 
 
 @app.command()
-def chat():
+def chat(path: str | None = typer.Option(None, "--path", help="Directory path to search")):
     """Interactive chat session with the agent."""
-    console.print("[bold]Agentic RAG Chat[/bold] (type 'exit' to quit)")
-    store = VectorStore()
-    console.print(f"  Documents in store: {store.count()}")
+    
+    async def _run():
+        console.print("[bold]Agentic RAG Chat[/bold] (type 'exit' to quit)")
+        if path:
+            console.print(f"  Search path: {path}")
+        store = VectorStore()
+        console.print(f"  Documents in store: {store.count()}")
 
-    graph = AgentGraph()
-    thread_id = "chat_session"
+        graph = AgentGraph()
+        thread_id = "chat_session"
 
-    try:
-        while True:
-            question = Prompt.ask("\n[bold cyan]You[/bold cyan]")
-            if question.lower() in ("exit", "quit"):
-                break
-            if not question.strip():
-                console.print("[red]Please enter a question[/red]")
-                continue
+        try:
+            while True:
+                question = Prompt.ask("\n[bold cyan]You[/bold cyan]")
+                if question.lower() in ("exit", "quit"):
+                    break
+                if not question.strip():
+                    console.print("[red]Please enter a question[/red]")
+                    continue
 
-            try:
-                with console.status("[bold green]Thinking..."):
-                    result = asyncio.run(graph.query(question, thread_id=thread_id))
-                console.print(Panel(Markdown(result.answer), title="[bold green]Assistant[/bold green]"))
-            except Exception as e:
-                console.print(f"[bold red]Error during thinking:[/bold red] {e}")
-                if settings.debug:
-                    import traceback
-                    traceback.print_exc()
-    except KeyboardInterrupt:
-        console.print("\n[yellow]Session interrupted.[/yellow]")
-    finally:
-        # 確保追蹤日誌在退出前上傳
-        with console.status("[gray]Flushing telemetry...[/gray]"):
-            asyncio.run(graph._tracer.ashutdown())
-        console.print("[gray]Goodbye![/gray]")
+                try:
+                    # 在 chat 模式中，我們手動控制狀態顯示，以便與互動工具配合
+                    with console.status("[bold green]Thinking...") as status:
+                        async def handle_ask_user(question: str, options: list[str] | None = None, allow_other: bool = True) -> str:
+                            """Callback to handle user interaction during agent thinking."""
+                            status.stop()
+                            console.print(f"\n[bold yellow]Agent is asking:[/bold yellow] {question}")
+
+                            choices = options.copy() if options else None
+                            if choices and allow_other:
+                                choices.append("Other")
+
+                            response = Prompt.ask("[bold cyan]Your response[/bold cyan]", choices=choices)
+
+                            if response == "Other" and options:
+                                response = Prompt.ask("[bold cyan]Please enter your custom response[/bold cyan]")
+
+                            status.start()
+                            return response
+
+                        graph.on_ask_user = handle_ask_user
+
+                        result = await graph.query(question, thread_id=thread_id, file_search_path=path)
+                    console.print(Panel(Markdown(result.answer), title="[bold green]Assistant[/bold green]"))
+                except Exception as e:
+                    console.print(f"[bold red]Error during thinking:[/bold red] {e}")
+                    if settings.debug:
+                        import traceback
+                        traceback.print_exc()
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Session interrupted.[/yellow]")
+        finally:
+            # 確保追蹤日誌在退出前上傳
+            with console.status("[gray]Flushing telemetry...[/gray]"):
+                await graph._tracer.ashutdown()
+            console.print("[gray]Goodbye![/gray]")
+            
+    asyncio.run(_run())
 
 
 @app.command()

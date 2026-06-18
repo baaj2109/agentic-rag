@@ -22,6 +22,7 @@ class QueryRequest(BaseModel):
     """POST /query request body."""
     question: str
     thread_id: str | None = None
+    file_search_path: str | None = None
 
 
 class QueryResponse(BaseModel):
@@ -114,7 +115,7 @@ async def query(req: QueryRequest):
     graph: AgentGraph = app.state.graph
     thread = req.thread_id or str(uuid.uuid4())
     try:
-        result = await graph.query(req.question, thread_id=thread)
+        result = await graph.query(req.question, thread_id=thread, file_search_path=req.file_search_path)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

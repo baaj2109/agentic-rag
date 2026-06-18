@@ -7,7 +7,7 @@ from pathlib import Path
 from agentic_rag.config import settings
 from rich import print
 
-async def read_file(path: str, max_lines: int = 1000, offset: int = 0) -> str:
+async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path: str | None = None) -> str:
     """Read file contents with chunking support for large files.
 
     Accepts absolute paths or paths relative to ``file_search_base_path``.
@@ -18,11 +18,12 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0) -> str:
         path: Absolute or project-relative path to the file.
         max_lines: Maximum lines to return per chunk (default: 1000).
         offset: 0-indexed line number to start reading from (default: 0).
+        base_path: Optional base path override.
 
     Returns:
         File contents as a string, with a continuation hint if truncated.
     """
-    root = Path(settings.file_search_path).resolve()
+    root = Path(base_path or settings.file_search_path).resolve()
     file_path = Path(path)
     if not file_path.is_absolute():
         # 相對路徑：相對於 file_search_base_path 來解析
@@ -32,7 +33,7 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0) -> str:
 
     # 安全檢查：確保檔案在允許的搜尋路徑內
     if not str(file_path).startswith(str(root) + "/") and file_path != root:
-        return f"Error: File '{path}' is outside the allowed search path."
+        return f"Error: File '{path}' is outside the current base search path ({root}). If you want to access this file, please call `set_base_path(path='{file_path.parent}')` first."
 
     if not file_path.exists():
         return f"Error: File '{path}' does not exist."

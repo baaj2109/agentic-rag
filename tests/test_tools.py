@@ -51,7 +51,7 @@ async def test_calculator_uses_power_notation():
 async def test_tool_registry_definitions():
     registry = ToolRegistry()
     defs = registry.get_definitions()
-    assert len(defs) == 8
+    assert len(defs) == 11
     names = [d["function"]["name"] for d in defs]
     assert "retrieve" in names
     assert "file_search" in names

@@ -39,3 +39,4 @@ class AgentState(BaseModel):
     finished: bool = False
     max_steps: int = 30
     allow_web_search: bool = True
+    file_search_path: str | None = None
