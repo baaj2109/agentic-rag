@@ -322,9 +322,25 @@ class AgentGraph:
 
         messages = list(state.messages)
 
+        # 1. 準備基礎 System Prompt (包含工具定義與策略)
+        system_content = SYSTEM_PROMPT
+        if not state.allow_web_search:
+            system_content = system_content.replace("| `web_search` | Current or external information not in local files |", "")
+            lines = system_content.split("\n")
+            lines = [line for line in lines if "Use `web_search`" not in line and "Are local tools insufficient?" not in line]
+            system_content = "\n".join(lines)
+            system_content = system_content.replace(
+                "Use `file_search` to discover what APIs and routes are available.",
+                "Use `file_search` and `list_files` to discover available files and APIs."
+            )
+
+        # 2. 動態注入當前搜尋路徑
+        if state.file_search_path:
+            system_content += f"\n\nCURRENT_SEARCH_PATH: {state.file_search_path}\nAll file-related tool calls must be relative to this path."
+
+        # 3. 組裝訊息 (處理首次呼叫與後續維護)
         if not messages:
-            # --- 首次呼叫：組裝 system prompt ---
-            # 根據向量資料庫是否有資料來動態調整提示詞
+            # --- 首次呼叫：組裝知識庫提示 ---
             doc_count = self.store.count()
             if doc_count > 0:
                 kb = f"The knowledge base contains {doc_count} document chunks. Use `retrieve` to search them."
@@ -339,32 +355,22 @@ class AgentGraph:
                     "If the PDF/text content isn't indexed in the knowledge base, search source code files with `file_search`."
                 )
 
-            system_content = SYSTEM_PROMPT
-            
-            # 如果 web search 被禁用，從 system prompt 中移除相關內容，避免 agent 亂呼叫
-            if not state.allow_web_search:
-                system_content = system_content.replace("| `web_search` | Current or external information not in local files |", "")
-                lines = system_content.split("\n")
-                lines = [line for line in lines if "Use `web_search`" not in line and "Are local tools insufficient?" not in line]
-                system_content = "\n".join(lines)
-                system_content = system_content.replace(
-                    "Use `file_search` to discover what APIs and routes are available.",
-                    "Use `file_search` and `list_files` to discover available files and APIs."
-                )
-
             full_content = f"{system_content}\n\n{kb}"
-            if state.file_search_path:
-                full_content += f"\n\nCURRENT_SEARCH_PATH: {state.file_search_path}\nAll file-related tool calls will be relative to this path."
-            
             if search_instruction:
                 full_content += f"\n\n{search_instruction}"
 
-            # 優先使用經過 rewrite 的問題以提高檢索精準度
             user_question = state.rewritten_question or state.question
             messages = [
                 {"role": "system", "content": full_content},
                 {"role": "user", "content": user_question},
             ]
+        elif messages[0]["role"] == "system":
+            # --- 後續呼叫：確保 System Prompt 更新為最新 ---
+            # 保留原有 KB/search_instruction 結構，僅更新 system_content 部分
+            old_system = messages[0]["content"]
+            # 這是簡易的替換，假設 SYSTEM_PROMPT 是前綴
+            new_system = old_system.replace(SYSTEM_PROMPT.split("##")[0], system_content.split("##")[0])
+            messages[0]["content"] = new_system
 
         # 如果歷史訊息過長，進行壓縮摘要
         messages = await self._compact_messages(messages)
@@ -795,24 +801,29 @@ class AgentGraph:
 
             if resume:
                 # 使用原子化 update_state 更新狀態，防止併發競爭
-                await self._graph.aupdate_state(config, {
+                update_data = {
                     "question": question,
                     "rewritten_question": rewritten,
                     "answer": "",
                     "finished": False,
                     "max_steps": 30,
                     "messages": [{"role": "user", "content": question}],
-                    "file_search_path": file_search_path
-                })
+                }
+                if file_search_path is not None:
+                    update_data["file_search_path"] = file_search_path
+                
+                await self._graph.aupdate_state(config, update_data)
                 initial = None # ainvoke 將從現有狀態繼續
             else:
                 # 建立全新的 AgentState
-                initial = AgentState(
-                    question=question, 
-                    rewritten_question=rewritten, 
-                    allow_web_search=allow_web_search,
-                    file_search_path=file_search_path
-                ).model_dump()
+                state_data = {
+                    "question": question, 
+                    "rewritten_question": rewritten, 
+                    "allow_web_search": allow_web_search,
+                }
+                if file_search_path is not None:
+                    state_data["file_search_path"] = file_search_path
+                initial = AgentState(**state_data).model_dump()
 
             # 3. 執行圖任務：啟動 LangGraph 狀態機執行 agent → tool → reflect 循環
             final = await self._graph.ainvoke(initial, config)
