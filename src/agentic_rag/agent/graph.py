@@ -516,6 +516,7 @@ class AgentGraph:
                 "answer": "",
                 "finished": False,
                 "max_steps": state.max_steps - 1,
+                "file_search_path": state.file_search_path,
             }
 
         # 整理最近檢索到的知識庫片段作為反思的參考依據
@@ -557,7 +558,7 @@ class AgentGraph:
 
         # 檢查 LLM 是否認為答案足夠（只取前 60 字元，忽略後面可能有的解釋）
         if "SUFFICIENT" in content.upper()[:60]:
-            return {"answer": candidate_answer, "finished": True}
+            return {"answer": candidate_answer, "finished": True, "file_search_path": state.file_search_path}
 
         # 解析 INSUFFICIENT 後的具體 feedback
         feedback = content
@@ -588,6 +589,7 @@ class AgentGraph:
             "answer": "",
             "finished": False,
             "max_steps": state.max_steps - 1,
+            "file_search_path": state.file_search_path,
         }
 
     @staticmethod
@@ -695,6 +697,7 @@ class AgentGraph:
             # 動態更新工作路徑
             if name == "set_base_path" and not output.startswith("Error"):
                 state.file_search_path = str(Path(arguments["path"]).resolve())
+                self._debug_log("execute_tool", {"action": "path_updated"}, {"new_path": state.file_search_path})
 
             # 紀錄 Langfuse span
             if self._current_trace:
@@ -723,6 +726,8 @@ class AgentGraph:
             "max_steps": state.max_steps - 1,
             "file_search_path": state.file_search_path,
         }
+        # 顯式更新 state 物件，確保後續節點可取得
+        state.file_search_path = state.file_search_path
         return result
 
     def _chunks_from_output(self, output: str) -> list:
@@ -774,6 +779,8 @@ class AgentGraph:
             try:
                 snapshot = await self._graph.aget_state(config)
                 resume = snapshot and snapshot.values
+                if resume:
+                    self._debug_log("query", {"action": "state_resumed"}, {"current_path": snapshot.values.get("file_search_path")})
             except Exception:
                 resume = None
                 snapshot = None
