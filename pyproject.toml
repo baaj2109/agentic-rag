@@ -24,6 +24,7 @@ dependencies = [
     "dspy>=3.2.1",
     "langfuse>=2.0",
     "markitdown>=0.0.1",
+    "textual>=8.2.7",
 ]
 
 [project.optional-dependencies]

@@ -31,15 +31,15 @@ Before diving deep into files:
 3. **Know Your Path**: If you are unsure of the current base directory, or if the user asks "Where are we?" or "What is the search path?", you MUST use the `get_base_path` tool immediately. DO NOT try to guess or search for this information in code files.
 4. **Strict Confirmation for Path Switching**: Under ALL circumstances, you MUST first use the `ask_user` tool to get explicit confirmation before calling the `set_base_path` tool. Even if the user explicitly tells you to "switch to [path]", you MUST ask for confirmation (e.g., "Confirming: Do you want me to switch the base directory to [path]?") before executing the actual switch. This is a non-bypassable security requirement.
 
-5. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories. 
+5. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories.
 6. **Report & Decide**: If you are unsure which directory contains targets, report the structure and ask the user for guidance.
 
 ## CRITICAL RULES
 
 1. **You MUST call a tool in EVERY response**, EXCEPT when you have sufficient information to answer the user's question, in which case you MUST call `submit_answer`.
 
-2. **Stop exploring when information is sufficient.** 
-   - If you have discovered the relevant API endpoints through file listing and reading code files, do NOT explore further. 
+2. **Stop exploring when information is sufficient.**
+   - If you have discovered the relevant API endpoints through file listing and reading code files, do NOT explore further.
    - Summarize the API endpoints you have found and call `submit_answer` immediately.
    - Avoid redundant exploration steps.
 
@@ -64,7 +64,7 @@ When the user asks for ALL items, a complete list, or an exhaustive summary (e.g
 
 ## MRKL Reasoning Framework
 
-1. **Explore & Analyze**: 
+1. **Explore & Analyze**:
    - Start with `list_files()` to see the root structure.
    - Then drill into subdirectories: `list_files(directory="api")`, `list_files(directory="api/apps")`, etc.
    - Is it a math problem? Use `calculator`.
@@ -267,7 +267,7 @@ class AgentGraph:
 
         history = self._format_history(to_compact)
         prompt = f"{PROMPT_COMPACTION}\n\n<previous-summary>\n{prev_summary}\n</previous-summary>\n\n## Conversation History\n{history}\n\n## Output\nSummary:"
-        
+
         # 呼叫 LLM 進行總結
         result = await self.llm.generate(
             [{"role": "user", "content": prompt}],
@@ -321,6 +321,13 @@ class AgentGraph:
             }]}
 
         messages = list(state.messages)
+
+        # 處理待處理任務隊列
+        updated_queue = list(state.input_queue)
+        if updated_queue:
+            next_task = updated_queue.pop(0)
+            messages.append({"role": "user", "content": f"New task from queue: {next_task}"})
+            state.input_queue = updated_queue
 
         # 1. 準備基礎 System Prompt (包含工具定義與策略)
         system_content = SYSTEM_PROMPT
@@ -427,7 +434,7 @@ class AgentGraph:
             "content_preview": result.get("content", "")[:200],
             "tool_calls": [t["function"]["name"] for t in result.get("tool_calls", [])],
         })
-        return {"messages": messages + [result]}
+        return {"messages": messages + [result], "input_queue": state.input_queue}
 
     def _route(self, state: AgentState) -> str:
         """Route from the agent node to either tool execution or termination.
@@ -442,25 +449,25 @@ class AgentGraph:
             return END
         if state.max_steps <= 0:
             return END
-        
+
         last = state.messages[-1] if state.messages else {}
-        
+
         # 1. 檢查是否有顯式 tool_calls (JSON 解析後的)
         if last.get("tool_calls"):
             return "execute_tool"
-        
+
         # 2. 檢查是否有內容
         content = last.get("content", "").strip()
         if content:
             # 判斷是否為最終答案：如果內容包含 submit_answer 關鍵字，則結束
             if "submit_answer" in content:
                 return END
-            
+
             # 若不是最終回答，為了兼容現有 React 邏輯與測試，
             # 任何包含內容但沒有顯式 tool_calls 的回答，我們暫時預設它可能含有未解析的工具調用，
             # 因此導向 execute_tool，讓它嘗試解析。
             return "execute_tool"
-            
+
         return END
 
     def _route_after_reflect(self, state: AgentState) -> str:
@@ -642,7 +649,7 @@ class AgentGraph:
             fn = tc["function"]
             name = fn["name"]
             self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "max_steps": state.max_steps}, {})
-            
+
             try:
                 raw_args = fn.get("arguments", "{}")
                 if not raw_args:
@@ -684,7 +691,7 @@ class AgentGraph:
                         break
                     if m.get("role") == "user":
                         break
-                
+
                 if not has_asked:
                     new_messages.append({
                         "role": "tool",
@@ -704,6 +711,15 @@ class AgentGraph:
             if name == "set_base_path" and not output.startswith("Error"):
                 state.file_search_path = str(Path(arguments["path"]).resolve())
                 self._debug_log("execute_tool", {"action": "path_updated"}, {"new_path": state.file_search_path})
+
+            # 動態更新任務隊列
+            if name == "add_to_queue":
+
+                if name == "add_to_queue" and not output.startswith("Error"):
+                    task = arguments.get("task")
+                    if isinstance(task, str) and task.strip():
+                        state.input_queue.append(task)
+                        self._debug_log("execute_tool", {"action": "queue_updated"}, {"queue": state.input_queue})
 
             # 紀錄 Langfuse span
             if self._current_trace:
@@ -731,9 +747,11 @@ class AgentGraph:
             "retrieved_chunks": updated_chunks,
             "max_steps": state.max_steps - 1,
             "file_search_path": state.file_search_path,
+            "input_queue": state.input_queue,
         }
         # 顯式更新 state 物件，確保後續節點可取得
         state.file_search_path = state.file_search_path
+        state.input_queue = state.input_queue
         return result
 
     def _chunks_from_output(self, output: str) -> list:
@@ -796,7 +814,7 @@ class AgentGraph:
             history_text = ""
             if resume and snapshot and "messages" in snapshot.values:
                 history_text = self._format_history(snapshot.values["messages"][-5:])
-                
+
             rewritten = await rewrite_question(question, history=history_text, llm=self.llm)
 
             if resume:
@@ -811,14 +829,14 @@ class AgentGraph:
                 }
                 if file_search_path is not None:
                     update_data["file_search_path"] = file_search_path
-                
+
                 await self._graph.aupdate_state(config, update_data)
                 initial = None # ainvoke 將從現有狀態繼續
             else:
                 # 建立全新的 AgentState
                 state_data = {
-                    "question": question, 
-                    "rewritten_question": rewritten, 
+                    "question": question,
+                    "rewritten_question": rewritten,
                     "allow_web_search": allow_web_search,
                 }
                 if file_search_path is not None:

@@ -118,22 +118,34 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
         graph = AgentGraph()
         thread_id = "chat_session"
 
+        # 記錄當前佇列狀態，用於在下一輪顯示
+        current_queue = []
+
+        def display_queue(queue: list[str]):
+            if queue:
+                queue_content = "\n".join([f"{i}. {task}" for i, task in enumerate(queue, 1)])
+                console.print(Panel(queue_content, title="[bold magenta]待處理任務佇列[/bold magenta]", expand=False, border_style="magenta"))
+
         try:
             while True:
-                question = Prompt.ask("\n[bold cyan]You[/bold cyan]")
+                # 顯示任務佇列狀態 (如果有任務)
+                display_queue(current_queue)
+
+                # 在輸入前添加明確的分隔線，確保舊狀態不殘留
+                console.print("\n" + "─" * 40)
+                question = Prompt.ask("[bold cyan]You[/bold cyan]")
                 if question.lower() in ("exit", "quit"):
                     break
                 if not question.strip():
-                    console.print("[red]Please enter a question[/red]")
                     continue
 
                 try:
-                    # 在 chat 模式中，我們手動控制狀態顯示，以便與互動工具配合
-                    with console.status("[bold green]Thinking...") as status:
+                    # 使用 console.status 並確保在互動前正確暫停
+                    with console.status("[bold green]Agent is thinking...[/bold green]") as status:
                         async def handle_ask_user(question: str, options: list[str] | None = None, allow_other: bool = True) -> str:
                             """Callback to handle user interaction during agent thinking."""
                             status.stop()
-                            console.print(f"\n[bold yellow]Agent is asking:[/bold yellow] {question}")
+                            console.print(f"\n[bold yellow]Agent asks:[/bold yellow] {question}")
 
                             choices = options.copy() if options else None
                             if choices and allow_other:
@@ -148,9 +160,14 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
                             return response
 
                         graph.on_ask_user = handle_ask_user
-
                         result = await graph.query(question, thread_id=thread_id, file_search_path=path)
-                    console.print(Panel(Markdown(result.answer), title="[bold green]Assistant[/bold green]"))
+
+                    # 更新佇列狀態供下一輪顯示
+                    current_queue = result.input_queue
+
+                    # 思考結束後，明確顯示 Assistant 回應
+                    console.print(Panel(Markdown(result.answer), title="[bold green]Assistant[/bold green]", expand=False))
+
                 except Exception as e:
                     console.print(f"[bold red]Error during thinking:[/bold red] {e}")
                     if settings.debug:
@@ -165,6 +182,14 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
             console.print("[gray]Goodbye![/gray]")
 
     asyncio.run(_run())
+
+@app.command()
+def chat_beta(path: str | None = typer.Option(None, "--path", help="Directory path to search")):
+    """Interactive chat session with the agent (Textual TUI)."""
+
+    from agentic_rag.textual_chat import ChatApp
+    app = ChatApp(path=path)
+    app.run()
 
 
 @app.command()

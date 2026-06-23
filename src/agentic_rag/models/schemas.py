@@ -40,3 +40,4 @@ class AgentState(BaseModel):
     max_steps: int = 30
     allow_web_search: bool = True
     file_search_path: str | None = None
+    input_queue: list[str] = Field(default_factory=list)

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentic_rag.agent.tools import calculator, list_files, read_file, web_search, tree, set_base_path, get_base_path, ask_user
+from agentic_rag.agent.tools import calculator, list_files, read_file, web_search, tree, set_base_path, get_base_path, ask_user, add_to_queue
+
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
 from agentic_rag.config import settings
@@ -36,6 +37,7 @@ class ToolRegistry:
             "set_base_path": self.set_base_path,
             "get_base_path": self.get_base_path,
             "ask_user": self.ask_user,
+            "add_to_queue": self.add_to_queue,
         }
 
     def get_definitions(self) -> list[dict]:
@@ -228,6 +230,23 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "add_to_queue",
+                    "description": "Add a new task to the agent's input queue for sequential processing. Use this if you have multiple tasks and want to queue them up.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "task": {
+                                "type": "string",
+                                "description": "The task description to be added to the queue.",
+                            }
+                        },
+                        "required": ["task"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "read_file",
                     "description": "Read the full contents of a file. Use after list_files to inspect README, config files, source code, or any file by path. If the file is large, use offset to read in chunks.",
                     "parameters": {
@@ -283,6 +302,7 @@ ToolRegistry.tree = staticmethod(tree.tree)
 ToolRegistry.set_base_path = staticmethod(set_base_path.set_base_path)
 ToolRegistry.get_base_path = staticmethod(get_base_path.get_base_path)
 ToolRegistry.ask_user = staticmethod(ask_user.ask_user)
+ToolRegistry.add_to_queue = staticmethod(add_to_queue.add_to_queue)
 ToolRegistry.read_file = staticmethod(read_file.read_file)
 ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve
