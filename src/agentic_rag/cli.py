@@ -187,8 +187,8 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
 def chat_beta(path: str | None = typer.Option(None, "--path", help="Directory path to search")):
     """Interactive chat session with the agent (Textual TUI)."""
 
-    from agentic_rag.textual_chat import ChatApp
-    app = ChatApp(path=path)
+    from agentic_rag.textual_chat import TUI
+    app = TUI(path=path)
     app.run()
 
 

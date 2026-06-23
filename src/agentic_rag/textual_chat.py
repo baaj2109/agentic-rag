@@ -10,7 +10,8 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.widgets import Header, Input, RichLog
+from textual.timer import Timer
+from textual.widgets import Header, Input, RichLog, Static
 
 from agentic_rag.agent.graph import AgentGraph
 from agentic_rag.config import settings
@@ -41,7 +42,51 @@ class DebugStream(io.StringIO):
         super().write(s)
 
 
-class ChatApp(App):
+class Spinner:
+    """A Braille spinner animation that updates a ``Static`` widget."""
+
+    _CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def __init__(self, widget: Static) -> None:
+        self._widget = widget
+        self._timer: Timer | None = None
+        self._idx = 0
+        self.running = False
+
+    def start(self, app: App) -> None:
+        """Start the spinner animation.
+
+        Args:
+            app: Textual App instance (needed for ``set_interval``).
+        """
+        if self.running:
+            return
+        self.running = True
+        self._idx = 0
+        self._widget.display = True
+        self._update()
+        self._timer = app.set_interval(0.12, self._tick)
+
+    def stop(self) -> None:
+        """Stop the spinner animation and hide the widget."""
+        self.running = False
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        self._widget.display = False
+
+    def _tick(self) -> None:
+        self._idx += 1
+        self._update()
+
+    def _update(self) -> None:
+        char = self._CHARS[self._idx % len(self._CHARS)]
+        self._widget.update(
+            f"[bold italic green]  {char}  Agent is thinking...[/bold italic green]"
+        )
+
+
+class TUI(App):
     """Textual TUI for Agentic RAG Chat.
 
     Input is always enabled and fixed at the bottom.
@@ -68,6 +113,11 @@ class ChatApp(App):
         border: round $primary;
         margin: 0 1;
     }
+    #spinner {
+        height: 1;
+        margin: 0 1 0 2;
+        display: none;
+    }
     #debug-log {
         height: 8;
         border: round $error;
@@ -82,9 +132,6 @@ class ChatApp(App):
         border: round $primary;
     }
     """
-
-    # 旋轉動畫用字元（Braille spinner）
-    _SPINNER_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
     def __init__(self, path: str | None = None) -> None:
         """Initialise the chat TUI.
@@ -101,15 +148,14 @@ class ChatApp(App):
         self._agent_task: asyncio.Task | None = None    # 當前 agent 的 asyncio task
         self._pending_questions: list[str] = []         # 等待處理的使用者問題
         self._chat_messages: list[Any] = []             # chat-log 內容緩衝區
-        self._spinner_running: bool = False             # spinner 是否正在運轉
-        self._spinner_idx: int = 0                      # 目前 spinner 幀索引
-        self._spinner_timer: Any = None                  # set_interval 回傳的 timer
+        self._spinner: Spinner | None = None            # spinner 動畫實例
 
     def compose(self) -> ComposeResult:
         """Build the widget tree: header, queue panel, chat log, debug pane, input."""
         yield Header(show_clock=True)
         yield RichLog(id="queue-log", highlight=True, markup=True)
         yield RichLog(id="chat-log", highlight=True, markup=True)
+        yield Static(id="spinner")
         yield RichLog(id="debug-log", highlight=True, markup=True)
         yield Input(id="chat-input", placeholder="Type your message and press Enter...")
 
@@ -155,55 +201,40 @@ class ChatApp(App):
     def _render_separator() -> Text:
         return Text("─" * 50, style="dim")
 
-    # ── 訊息緩衝區（RichLog 是 append-only，改為 buffer + 全量重繪）───
+    # ── 訊息緩衝區 ────────────────────────────────────────────────
 
     def _add_chat_message(self, msg: Any, *, add_sep: bool = True) -> None:
-        """Append a renderable to the chat buffer and redraw.
+        """Append a renderable to the chat buffer and directly to the chat log.
+
+        Never calls ``clear()``, so the scroll position is never disturbed.
 
         Args:
             msg: Renderable 物件。
             add_sep: 是否在 msg 前插入 separator。
         """
-        if add_sep and self._chat_messages:
-            self._chat_messages.append(self._render_separator())
-        self._chat_messages.append(msg)
-        self._redraw_chat()
-
-    def _redraw_chat(self) -> None:
-        """Clear the chat log and re-write all buffered messages + spinner."""
         chat = self.query_one("#chat-log", RichLog)
-        chat.clear()
-        for msg in self._chat_messages:
-            chat.write(msg)
-        if self._spinner_running:
-            char = self._SPINNER_CHARS[self._spinner_idx % len(self._SPINNER_CHARS)]
-            chat.write(Text(f"\n  {char}  Agent is thinking...", style="bold italic green"))
+        if add_sep and self._chat_messages:
+            sep = self._render_separator()
+            self._chat_messages.append(sep)
+            chat.write(sep)
+        self._chat_messages.append(msg)
+        chat.write(msg)
 
     # ── Spinner 動畫 ──────────────────────────────────────────────
 
     def _start_spinner(self) -> None:
-        """Show the spinner line in the chat log and begin rotation."""
-        self._spinner_running = True
-        self._spinner_idx = 0
-        self._redraw_chat()
-        self._spinner_timer = self.set_interval(0.12, self._tick_spinner)
-
-    def _tick_spinner(self) -> None:
-        """Advance one frame and redraw the chat log."""
-        self._spinner_idx += 1
-        self._redraw_chat()
+        """Show the spinner widget and begin rotation."""
+        self._spinner.start(self)
 
     def _stop_spinner(self) -> None:
-        """Remove the spinner line and stop the animation timer."""
-        self._spinner_running = False
-        if self._spinner_timer is not None:
-            self._spinner_timer.stop()
-            self._spinner_timer = None
-        self._redraw_chat()
+        """Hide the spinner widget and stop the animation timer."""
+        self._spinner.stop()
 
     # ── 初始設定 ──────────────────────────────────────────────────
 
     def on_mount(self) -> None:
+        self.title = "Agentic RAG TUI"
+        # self.sub_title="Vurbo.AI"
         # 顯示歡迎訊息與 vector store 狀態
         welcome = "[bold]Agentic RAG Chat[/bold]\nType 'exit' to quit"
         if self._path:
@@ -217,6 +248,7 @@ class ChatApp(App):
             self.query_one("#debug-log", RichLog).styles.display = "block"
 
         self._graph = AgentGraph()
+        self._spinner = Spinner(self.query_one("#spinner", Static))
         self.query_one("#chat-input", Input).focus()
 
     # ── Queue 顯示 ────────────────────────────────────────────────
