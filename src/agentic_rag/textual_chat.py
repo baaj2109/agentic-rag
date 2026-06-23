@@ -42,6 +42,45 @@ class DebugStream(io.StringIO):
         super().write(s)
 
 
+class HistoryInput(Input):
+    """Input widget with up/down arrow history recall."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._history: list[str] = []
+        self._history_index: int = 0
+
+    def add_to_history(self, text: str) -> None:
+        """Append a non-empty, non-duplicate entry to the history."""
+        if not text:
+            return
+        if self._history and self._history[-1] == text:
+            self._history_index = len(self._history)
+            return
+        self._history.append(text)
+        self._history_index = len(self._history)
+
+    def key_up(self) -> None:
+        """Recall previous history entry."""
+        if not self._history:
+            return
+        if self._history_index > 0:
+            self._history_index -= 1
+            self.value = self._history[self._history_index]
+            self.cursor_position = len(self.value)
+
+    def key_down(self) -> None:
+        """Recall next history entry (blank when at the end)."""
+        if self._history_index >= len(self._history):
+            return
+        self._history_index += 1
+        if self._history_index < len(self._history):
+            self.value = self._history[self._history_index]
+        else:
+            self.value = ""
+        self.cursor_position = len(self.value)
+
+
 class Spinner:
     """A Braille spinner animation that updates a ``Static`` widget."""
 
@@ -157,7 +196,7 @@ class TUI(App):
         yield RichLog(id="chat-log", highlight=True, markup=True)
         yield Static(id="spinner")
         yield RichLog(id="debug-log", highlight=True, markup=True)
-        yield Input(id="chat-input", placeholder="Type your message and press Enter...")
+        yield HistoryInput(id="chat-input", placeholder="Type your message and press Enter...")
 
     # ── 訊息渲染 helper ──────────────────────────────────────────
 
@@ -249,7 +288,7 @@ class TUI(App):
 
         self._graph = AgentGraph()
         self._spinner = Spinner(self.query_one("#spinner", Static))
-        self.query_one("#chat-input", Input).focus()
+        self.query_one("#chat-input", HistoryInput).focus()
 
     # ── Queue 顯示 ────────────────────────────────────────────────
 
@@ -280,7 +319,7 @@ class TUI(App):
 
     def _focus_input(self) -> None:
         """Ensure the input widget has keyboard focus."""
-        self.query_one("#chat-input", Input).focus()
+        self.query_one("#chat-input", HistoryInput).focus()
 
     def _start_agent(self, question: str) -> None:
         """Create an asyncio task to run the agent.
@@ -300,7 +339,8 @@ class TUI(App):
         if not question:
             return
 
-        input_widget = self.query_one("#chat-input", Input)
+        input_widget = self.query_one("#chat-input", HistoryInput)
+        input_widget.add_to_history(question)
         input_widget.clear()
 
         # exit / quit 時清理並結束
