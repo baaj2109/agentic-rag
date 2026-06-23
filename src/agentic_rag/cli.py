@@ -91,9 +91,10 @@ def stats():
     store = VectorStore()
     console.print(f"[bold]Vector Store Stats[/bold]")
     console.print(f"  Total chunks: {store.count()}")
-    console.print(f"  LLM provider: {settings.llm_provider}")
-    console.print(f"  LLM model:    {settings.llm_model}")
-    console.print(f"  Embedding:    {settings.embedding_provider}/{settings.embedding_model}")
+    console.print(f"\n[bold]Settings[/bold]")
+    setting_dict = settings.__dict__
+    for k,v in setting_dict.items():
+        console.print(f"  {k:<20}: {v}")
 
 
 @app.command()
