@@ -8,8 +8,10 @@ from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.prompt import Prompt
+from rich.table import Table
 
 from agentic_rag.agent.graph import AgentGraph
+from agentic_rag.agent.tools import ToolRegistry
 from agentic_rag.config import settings
 from agentic_rag.ingestion.chunker import TextChunker
 from agentic_rag.ingestion.loader import DocumentLoader
@@ -22,9 +24,9 @@ console = Console()
 
 @app.command()
 def query(
-    question: str, 
-    thread_id: str = "default", 
-    no_web_search: bool = typer.Option(False, "--no-web-search"), 
+    question: str,
+    thread_id: str = "default",
+    no_web_search: bool = typer.Option(False, "--no-web-search"),
     verbose: bool = typer.Option(False, "--verbose"),
     path: str | None = typer.Option(None, "--path", help="Directory path to search")
 ):
@@ -105,7 +107,7 @@ def reset():
 @app.command()
 def chat(path: str | None = typer.Option(None, "--path", help="Directory path to search")):
     """Interactive chat session with the agent."""
-    
+
     async def _run():
         console.print("[bold]Agentic RAG Chat[/bold] (type 'exit' to quit)")
         if path:
@@ -161,7 +163,7 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
             with console.status("[gray]Flushing telemetry...[/gray]"):
                 await graph._tracer.ashutdown()
             console.print("[gray]Goodbye![/gray]")
-            
+
     asyncio.run(_run())
 
 
@@ -170,6 +172,22 @@ def serve():
     """Start the FastAPI server."""
     from agentic_rag.api import run
     run()
+
+
+@app.command()
+def tools():
+    """List available tools."""
+    registry = ToolRegistry()
+    definitions = registry.get_definitions()
+    table = Table(title = "Registered Tools")
+    table.add_column("Name", style="cyan")
+    table.add_column("Description", style="dim")
+
+    for definition in definitions:
+        func = definition["function"]
+        table.add_row(func["name"], func["description"])
+
+    console.print(table)
 
 
 if __name__ == "__main__":
