@@ -31,7 +31,12 @@ class LLMClient:
     def __init__(self):
         """Initialize the LLM client using settings-defined provider and model."""
         self.provider = settings.llm_provider
-        self.model = settings.ollama_model if self.provider == "ollama" else settings.llm_model
+        if self.provider == "ollama":
+            self.model = settings.ollama_model
+        elif self.provider == "gemini":
+            self.model = settings.gemini_model
+        else:
+            self.model = settings.llm_model
         self._client = self._build_client()
         self._tracer = get_tracer()
 
@@ -59,6 +64,10 @@ class LLMClient:
             key = settings.openrouter_api_key
             _debug_log(f"OpenRouter API key: ...{key[-4:]}" if key else "OpenRouter API key: (not set)")
             return OpenAI(api_key=key, base_url="https://openrouter.ai/api/v1")
+        if self.provider == "gemini":
+            key = settings.gemini_api_key
+            _debug_log(f"Gemini API key: ...{key[-4:]}" if key else "Gemini API key: (not set)")
+            return OpenAI(api_key=key, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
         raise ValueError(f"Unsupported LLM provider: {self.provider}")
 
     async def generate(

@@ -15,12 +15,16 @@ class Settings(BaseSettings):
     )
 
     # === LLM 設定 ===
-    llm_provider: str = "openai"         # openai / anthropic / ollama
+    llm_provider: str = "openai"         # openai / anthropic / ollama / openrouter / gemini
     llm_model: str = "gpt-4o"
 
     openai_api_key: str = ""
     anthropic_api_key: str = ""
     openrouter_api_key: str = ""
+
+    # Gemini（Google AI）
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.0-flash"
 
     # Ollama（本地 LLM）
     ollama_base_url: str = "http://localhost:11434"

@@ -28,6 +28,9 @@ def build_lm(
     elif settings.llm_provider == "openai":
         model = settings.llm_model
         api_base = "https://api.openai.com/v1"
+    elif settings.llm_provider == "gemini":
+        model = f"openai/{settings.gemini_model}"
+        api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"
     else:
         raise ValueError(f"Unsupported LLM provider for DSPy: {settings.llm_provider}")
 
