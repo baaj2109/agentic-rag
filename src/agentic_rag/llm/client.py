@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 import time
 from functools import cache
 from typing import Any
@@ -102,7 +101,6 @@ class LLMClient:
             model=self.model,
             input={"messages": messages, "tools": tools},
             metadata={"provider": self.provider},
-            start_time=datetime.now(),
         ) if trace else None
 
         try:
