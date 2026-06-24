@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 import time
 from functools import cache
@@ -59,7 +58,7 @@ class LLMClient:
             return AsyncAnthropic(api_key=key)
         if self.provider == "ollama":
             # Ollama 提供相容 OpenAI 的 API 端點
-            _debug_log(f"Ollama API key: ollama")
+            _debug_log("Ollama API key: ollama")
             return OpenAI(base_url=f"{settings.ollama_base_url}/v1", api_key="ollama")
         if self.provider == "openrouter":
             key = settings.openrouter_api_key
@@ -103,7 +102,7 @@ class LLMClient:
             model=self.model,
             input={"messages": messages, "tools": tools},
             metadata={"provider": self.provider},
-            completion_start_time=datetime.now(),
+            start_time=datetime.now(),
         ) if trace else None
 
         try:
