@@ -425,7 +425,7 @@ class DSPyCompilationPipeline:
         correct = 0
         total = len(testset)
         for ex in testset:
-            is_sufficient, _ = reflect.call(ex["question"], ex["answer"], ex.get("chunks", ""))
+            is_sufficient, _ = reflect.call(ex["question"], ex["answer"], ex.get("chunks", "")) # type: ignore
             if is_sufficient == (ex.get("expected_verdict") == "SUFFICIENT"):
                 correct += 1
 

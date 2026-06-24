@@ -87,6 +87,7 @@ class TracingClient:
         model: str | None = None,
         usage_details: dict | None = None,
         metadata: dict | None = None,
+        completion_start_time: Any = None,
     ) -> LangfuseObs | None:
         """Create a child observation under a parent."""
         if parent is None:
@@ -103,11 +104,13 @@ class TracingClient:
                 kwargs["model"] = model
             if usage_details:
                 kwargs["usage_details"] = usage_details
+        if completion_start_time is not None:
+            kwargs["completion_start_time"] = completion_start_time
         obs = parent.start_observation(**kwargs)
         if output is not None:
             obs.end()
             return None
-        
+
         return LangfuseObs(obs, self)
 
     async def ashutdown(self):
@@ -128,25 +131,38 @@ class LangfuseObs:
         # 將自己加入 Client 的追蹤堆疊
         client._observations.append(self)
 
-    def generation(
+    def start_generation(
         self,
         name: str,
         model: str,
         input: Any = None,
-        output: Any = None,
-        usage: dict | None = None,
         metadata: dict | None = None,
+        completion_start_time: Any = None,
     ) -> LangfuseObs | None:
-        """記錄一個 LLM generation（chat completion 或 embedding）。"""
+        """Start a generation observation (before the API call).
+
+        Call ``.end(output=..., usage=...)`` on the returned handle after
+        the API completes to record latency correctly.
+
+        Args:
+            name: Generation name.
+            model: Model identifier.
+            input: Input data (messages, tools, etc.).
+            metadata: Additional metadata.
+            completion_start_time: When the model started generating.
+
+        Returns:
+            LangfuseObs | None: Handle to end later, or None if tracing disabled.
+        """
         return self._client._start_child(
             self._obs,
             name=name,
             as_type="generation",
             model=model,
             input=input,
-            output=output,
-            usage_details=usage,
+            output=None,
             metadata=metadata,
+            completion_start_time=completion_start_time,
         )
 
     def span(
@@ -166,10 +182,17 @@ class LangfuseObs:
             metadata=metadata,
         )
 
-    def end(self, output: Any = None):
+    def end(self, output: Any = None, usage: dict | None = None, metadata: dict | None = None):
         """結束這個 observation 並從堆疊中移除。"""
-        if output is not None:
-            self._obs.update(output=_mask_pii(output))
+        if output is not None or usage is not None or metadata is not None:
+            kwargs: dict = {}
+            if output is not None:
+                kwargs["output"] = _mask_pii(output)
+            if usage is not None:
+                kwargs["usage_details"] = usage
+            if metadata is not None:
+                kwargs["metadata"] = metadata
+            self._obs.update(**kwargs)
         self._obs.end()
         # 從堆疊中移除自己
         if self in self._client._observations:

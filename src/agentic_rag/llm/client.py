@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import time
 from functools import cache
 from typing import Any
@@ -93,7 +94,18 @@ class LLMClient:
         Returns:
             dict with ``role``, ``content``, and optionally ``tool_calls``.
         """
-        start = time.time()
+        # 在 API 呼叫前建立 trace + generation observation
+        trace = self._tracer.start_trace(
+            "llm_call", input=messages, metadata={"provider": self.provider},
+        )
+        gen = trace.start_generation(
+            name="chat_completion",
+            model=self.model,
+            input={"messages": messages, "tools": tools},
+            metadata={"provider": self.provider},
+            completion_start_time=datetime.now(),
+        ) if trace else None
+
         try:
             result, usage = await self._generate_with_retry(
                 model=self.model,
@@ -110,19 +122,9 @@ class LLMClient:
         if usage:
             result["usage"] = usage
 
-        # 紀錄 Langfuse LLM generation
-        trace = self._tracer.start_trace(
-            "llm_call", input=messages, metadata={"provider": self.provider},
-        )
+        if gen:
+            gen.end(output=result, usage=usage)
         if trace:
-            trace.generation(
-                name="chat_completion",
-                model=self.model,
-                input={"messages": messages, "tools": tools},
-                output=result,
-                usage=usage,
-                # metadata={"latency_ms": int((time.time() - start) * 1000)},
-            )
             trace.end()
 
         return result
@@ -141,18 +143,18 @@ class LLMClient:
         import uuid
 
         tool_calls = []
-        
+
         # 尋找 JSON 區塊，格式: {"tool_call": {...}}
         json_pattern = re.compile(r'\{"tool_call":\s*\{.*\}\}', re.DOTALL)
         match = json_pattern.search(content)
-        
+
         cleaned_content = content
         if match:
             json_str = match.group(0)
             try:
                 data = json.loads(json_str)
                 tc = data["tool_call"]
-                
+
                 tool_calls.append({
                     "id": str(uuid.uuid4()),
                     "type": "function",
@@ -164,7 +166,7 @@ class LLMClient:
                 cleaned_content = content.replace(json_str, "").strip()
             except Exception as e:
                 _debug_log(f"Failed to parse tool call JSON: {e}")
-                
+
         return cleaned_content.strip(), tool_calls
 
     @retry(attempts=3, delay=2.0)
@@ -183,8 +185,9 @@ class LLMClient:
                 usage = {
                     "input": resp.usage.prompt_tokens,
                     "output": resp.usage.completion_tokens,
+                    "total": resp.usage.total_tokens
                 }
-            
+            _debug_log(f"LLM usage: {usage}")
             # 嘗試解析 tool_calls
             tool_calls = []
             if msg.tool_calls:
@@ -196,13 +199,13 @@ class LLMClient:
                     }
                     for tc in msg.tool_calls
                 ]
-            
+
             # 如果沒有原生 tool_calls，嘗試從內容解析
             if not tool_calls:
                 content, parsed_tool_calls = self._parse_raw_content(result["content"])
                 result["content"] = content
                 tool_calls = parsed_tool_calls
-                
+
             if tool_calls:
                 result["tool_calls"] = tool_calls
         return result, usage
@@ -296,7 +299,7 @@ class EmbeddingClient:
                 model=self.model,
                 input={"texts": texts},
                 output={"dimension": len(vectors[0]) if vectors else 0, "count": len(vectors)},
-                # metadata={"latency_ms": int((time.time() - start) * 1000)},
+                metadata={"latency_ms": int((time.time() - start) * 1000)},
             )
             trace.end()
 
