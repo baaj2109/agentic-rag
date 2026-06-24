@@ -216,5 +216,17 @@ def tools():
     console.print(table)
 
 
+@app.command()
+def cache_prune():
+    """Prune the cache.
+
+    This will remove all cached markdown file which save in ``settings.temp_folder/markitdown/``.
+    """
+    import shutil
+    shutil.rmtree(settings.temp_folder, ignore_errors=True)
+    console.print(f"[yellow]Cache folder pruned: {settings.temp_folder}[/yellow]")
+
+
+
 if __name__ == "__main__":
     app()
