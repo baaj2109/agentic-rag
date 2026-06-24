@@ -7,6 +7,19 @@ from pathlib import Path
 from agentic_rag.config import settings
 from rich import print
 
+# 副檔名 → MarkItDown 可處理的非純文字格式
+_MARKITDOWN_EXTENSIONS: set[str] = {
+    ".pdf", ".docx", ".doc"
+    ".xlsx", ".xls",
+    ".pptx", ".ppt",
+    # ".epub", ".msg",
+    # ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".tif", ".webp",
+    # ".wav", ".mp3", ".m4a", ".mp4", ".flac", ".ogg",
+    # ".ipynb",
+    # ".zip",
+}
+
+
 async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path: str | None = None) -> str:
     """Read file contents with chunking support for large files.
 
@@ -53,7 +66,7 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path
         print(f"[bold green] read file[/bold green] [gray]{file_path} [/gray]")
         # 在獨立執行緒執行 IO 密集操作，避免阻塞 Event Loop
         lines, has_more = await asyncio.to_thread(_read_lines, file_path, offset, max_lines)
-        
+
         content = "\n".join(lines)
         end = offset + len(lines)
         # 根據檔案長度和讀取位置，加上續讀提示
@@ -62,5 +75,21 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path
         elif offset > 0:
             content += f"\n\n... (showing lines {offset + 1}-{end} — end of file)"
         return content
+    except UnicodeDecodeError:
+        ext = file_path.suffix.lower()
+        if ext not in _MARKITDOWN_EXTENSIONS:
+            return (
+                f"Error reading file '{path}': File is not a supported document format. "
+                f"Unsupported file extension '{ext}'. "
+                f"Supported formats: {', '.join(sorted(_MARKITDOWN_EXTENSIONS))}"
+            )
+
+        from agentic_rag.agent.tools.markitdown import markitdown as md_tool
+
+        result = await md_tool(path, base_path)
+        if result.startswith("Error"):
+            return result
+        out_path = result.split("\n\n")[0].replace("Converted to Markdown: ", "")
+        return await read_file(out_path, max_lines, offset, base_path)
     except Exception as e:
         return f"Error reading file '{path}': {e}"

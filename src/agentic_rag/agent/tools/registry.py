@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentic_rag.agent.tools import calculator, list_files, read_file, web_search, tree, set_base_path, get_base_path, ask_user, add_to_queue
+from agentic_rag.agent.tools import calculator, list_files, markitdown, read_file, web_search, tree, set_base_path, get_base_path, ask_user, add_to_queue
 
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
@@ -38,6 +38,7 @@ class ToolRegistry:
             "get_base_path": self.get_base_path,
             "ask_user": self.ask_user,
             "add_to_queue": self.add_to_queue,
+            "markitdown": self.markitdown,
         }
 
     def get_definitions(self) -> list[dict]:
@@ -269,6 +270,23 @@ class ToolRegistry:
                     },
                 },
             },
+            {
+                "type": "function",
+                "function": {
+                    "name": "markitdown",
+                    "description": "Convert a non-text file (PDF, DOCX, XLSX, PPTX, image, HTML, etc.) to Markdown using MarkItDown and save it to the temp folder. Use this when read_file fails with a UTF-8 decode error, or when you explicitly need to extract text from a binary/document file.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "Absolute or relative path to the file to convert",
+                            },
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
         ]
 
     async def execute(self, name: str, arguments: dict[str, Any], file_search_path: str | None = None) -> str:
@@ -287,7 +305,7 @@ class ToolRegistry:
             return f"Error: unknown tool '{name}'"
         
         # Inject file_search_path for relevant tools
-        if name in ("list_files", "read_file", "file_search", "tree", "get_base_path"):
+        if name in ("list_files", "read_file", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path
 
         try:
@@ -307,3 +325,4 @@ ToolRegistry.read_file = staticmethod(read_file.read_file)
 ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve
 ToolRegistry.file_search = staticmethod(_file_search.file_search)
+ToolRegistry.markitdown = staticmethod(markitdown.markitdown)

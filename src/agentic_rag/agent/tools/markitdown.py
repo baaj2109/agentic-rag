@@ -7,8 +7,17 @@ from markitdown import MarkItDown
 from agentic_rag.config import settings
 
 
+def _cache_key(file_path: Path) -> str:
+    """Generate a unique, human-readable cache filename from an absolute path."""
+    return str(file_path).lstrip("/").replace("/", "_")
+
+
 async def markitdown(path: str, base_path: str | None = None) -> str:
     """Convert a file to Markdown using MarkItDown and save to temp folder.
+
+    The converted file is cached in ``settings.temp_folder/markitdown/``.
+    Subsequent calls with the same source path will return the cached version
+    as long as the source file's modification time has not changed.
 
     Args:
         path: Absolute or project-relative path to the file.
@@ -37,14 +46,28 @@ async def markitdown(path: str, base_path: str | None = None) -> str:
     if not file_path.is_file():
         return f"Error: '{path}' is not a file."
 
+    temp_dir = settings.temp_folder / "markitdown"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    out_path = temp_dir / f"{_cache_key(file_path)}.md"
+
+    try:
+        if out_path.exists():
+            src_mtime = file_path.stat().st_mtime
+            cache_mtime = out_path.stat().st_mtime
+            if cache_mtime >= src_mtime:
+                md_content = out_path.read_text(encoding="utf-8")
+                preview = md_content[:500]
+                if len(md_content) > 500:
+                    preview += "..."
+                return f"Converted to Markdown: {out_path}\n\n{preview}"
+    except OSError:
+        pass
+
     try:
         converter = MarkItDown()
         result = converter.convert(str(file_path))
         md_content = result.text_content
 
-        temp_dir = settings.temp_folder / "markitdown"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        out_path = temp_dir / f"{file_path.stem}.md"
         out_path.write_text(md_content, encoding="utf-8")
 
         preview = md_content[:500]

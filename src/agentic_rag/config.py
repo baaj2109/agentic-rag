@@ -62,4 +62,7 @@ class Settings(BaseSettings):
     api_port: int = 8000
 
 
+    # === Temp Folder ===
+    temp_folder: Path = Path.home() / ".cache" / "agentic_rag"
+
 settings = Settings()

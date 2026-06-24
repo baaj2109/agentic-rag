@@ -10,8 +10,11 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
 from textual.app import App, ComposeResult
+from textual.events import Click
+from textual.message import Message
+from textual.screen import Screen
 from textual.timer import Timer
-from textual.widgets import Header, Input, RichLog, Static
+from textual.widgets import Button, Header, Input, RichLog, Static, TextArea
 
 from agentic_rag.agent.graph import AgentGraph
 from agentic_rag.config import settings
@@ -125,6 +128,52 @@ class Spinner:
         )
 
 
+class ChatLog(RichLog):
+    """RichLog that emits ``DoubleClicked`` on double-click."""
+
+    class DoubleClicked(Message):
+        """Double-click detected on the chat log."""
+
+    async def _on_click(self, event: Click) -> None:
+        if event.chain >= 2:
+            self.post_message(self.DoubleClicked())
+            event.stop()
+        else:
+            await super()._on_click(event)
+
+
+class MessagePopup(Screen):
+    """Modal screen showing conversation text in a selectable ``TextArea``."""
+
+    CSS = """
+    #popup-text {
+        height: 1fr;
+        border: round $primary;
+        margin: 0 1;
+    }
+    #popup-close {
+        dock: bottom;
+        margin: 0 1 1 1;
+    }
+    """
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self._text = text
+        self.title = "History"
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield TextArea(self._text, id="popup-text", read_only=True)
+        yield Button("Close", id="popup-close", variant="primary")
+
+    def key_escape(self) -> None:
+        self.dismiss()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss()
+
+
 class TUI(App):
     """Textual TUI for Agentic RAG Chat.
 
@@ -193,7 +242,7 @@ class TUI(App):
         """Build the widget tree: header, queue panel, chat log, debug pane, input."""
         yield Header(show_clock=True)
         yield RichLog(id="queue-log", highlight=True, markup=True)
-        yield RichLog(id="chat-log", highlight=True, markup=True)
+        yield ChatLog(id="chat-log", highlight=True, markup=True)
         yield Static(id="spinner")
         yield RichLog(id="debug-log", highlight=True, markup=True)
         yield HistoryInput(id="chat-input", placeholder="Type your message and press Enter...")
@@ -251,7 +300,7 @@ class TUI(App):
             msg: Renderable 物件。
             add_sep: 是否在 msg 前插入 separator。
         """
-        chat = self.query_one("#chat-log", RichLog)
+        chat = self.query_one("#chat-log", ChatLog)
         if add_sep and self._chat_messages:
             sep = self._render_separator()
             self._chat_messages.append(sep)
@@ -272,7 +321,7 @@ class TUI(App):
     # ── 初始設定 ──────────────────────────────────────────────────
 
     def on_mount(self) -> None:
-        self.title = "Agentic RAG TUI"
+        self.title = "Ragout"
         # self.sub_title="Vurbo.AI"
         # 顯示歡迎訊息與 vector store 狀態
         welcome = "[bold]Agentic RAG Chat[/bold]\nType 'exit' to quit"
@@ -321,6 +370,51 @@ class TUI(App):
         """Ensure the input widget has keyboard focus."""
         self.query_one("#chat-input", HistoryInput).focus()
 
+    def _build_conversation_text(self) -> str:
+        """Extract plain text from all chat messages for copying or popup."""
+        parts: list[str] = []
+        for msg in self._chat_messages:
+            if isinstance(msg, Text):
+                parts.append(msg.plain)
+            elif isinstance(msg, Panel):
+                content = msg.renderable
+                if isinstance(content, Text):
+                    parts.append(content.plain)
+                elif isinstance(content, Markdown):
+                    # parts.append(str(content))
+                    from rich.console import Console
+                    console = Console()
+                    with console.capture() as capture:
+                        console.print(content)
+                    parts.append(capture.get())
+                else:
+                    parts.append(str(content))
+            else:
+                parts.append(str(msg))
+        return "\n".join(parts)
+
+    def on_chat_log_double_clicked(self, event: ChatLog.DoubleClicked) -> None:
+        """Open a popup with selectable conversation text on double-click."""
+        text = self._build_conversation_text()
+        self.push_screen(MessagePopup(text))
+
+    def key_escape(self) -> None:
+        """Cancel the current agent task and clear pending questions."""
+        cancelled = False
+        if self._agent_task is not None and not self._agent_task.done():
+            self._agent_task.cancel()
+            self._pending_questions.clear()
+            self._refresh_queue_display()
+            cancelled = True
+        if self._spinner is not None and self._spinner.running:
+            self._stop_spinner()
+        self._ask_user_future = None
+        self._focus_input()
+        if cancelled:
+            self._add_chat_message(
+                Text("Cancelled", style="yellow")
+            )
+
     def _start_agent(self, question: str) -> None:
         """Create an asyncio task to run the agent.
 
@@ -345,7 +439,7 @@ class TUI(App):
 
         # exit / quit 時清理並結束
         if question.lower() in ("exit", "quit"):
-            self.run_work(self._cleanup())
+            self.run_worker(self._cleanup())
             return
 
         # 如果 agent 正在等待使用者回覆 (handle_ask_user)，直接送過去
