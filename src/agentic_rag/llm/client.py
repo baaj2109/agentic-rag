@@ -68,6 +68,11 @@ class LLMClient:
             key = settings.gemini_api_key
             _debug_log(f"Gemini API key: ...{key[-4:]}" if key else "Gemini API key: (not set)")
             return OpenAI(api_key=key, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
+        if self.provider == "nvidia":
+            key = settings.nvidia_api_key
+            _debug_log(f"NVidia API key: ...{key[-4:]}" if key else "NVidia API key: (not set)")
+            return OpenAI(api_key=key, base_url="https://integrate.api.nvidia.com/v1")
+
         raise ValueError(f"Unsupported LLM provider: {self.provider}")
 
     async def generate(
