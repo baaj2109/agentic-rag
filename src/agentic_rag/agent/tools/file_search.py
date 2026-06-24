@@ -33,11 +33,11 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
     # 安全檢查：強化的 ReDoS 防護
     if len(pattern) > 200:
         return "Error: Search pattern too long (max 200 chars)."
-    
+
     # 檢查 branch (alternations) 數量
     if pattern.count('|') > 10:
         return "Error: Too many alternations in regex pattern."
-    
+
     # 檢查巢狀括號深度
     depth = 0
     max_depth = 0

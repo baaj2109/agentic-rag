@@ -14,7 +14,7 @@ def retry(
     exceptions: tuple[type[Exception], ...] = (Exception,),
 ):
     """Retry decorator with exponential backoff.
-    
+
     Args:
         attempts: Maximum number of attempts.
         delay: Initial delay between retries in seconds.
@@ -36,7 +36,7 @@ def retry(
                         # 如果是 HTTP 429 或 OpenAI Rate Limit，可以增加等待時間
                         if hasattr(e, "status_code") and e.status_code == 429:
                             wait = max(wait, 10.0)
-                        
+
                         import logging
                         logging.warning(f"Attempt {attempt + 1}/{attempts} failed: {e}. Retrying in {wait:.2f}s...")
                         await asyncio.sleep(wait)

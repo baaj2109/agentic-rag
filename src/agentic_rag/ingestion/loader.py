@@ -70,14 +70,14 @@ class DocumentLoader:
                 # 啟發式品質檢查：檢查可列印字元比例
                 printable = sum(1 for c in text if c.isprintable() or c.isspace())
                 quality_ratio = printable / len(text) if text else 0
-                
+
                 pages.append(
                     Document(
                         content=text,
                         source=f"{path}#page={i + 1}",
                         metadata={
-                            "type": "pdf", 
-                            "page": i + 1, 
+                            "type": "pdf",
+                            "page": i + 1,
                             "file": str(path),
                             "extraction_quality": round(quality_ratio, 2),
                             "low_quality_warning": quality_ratio < 0.8
@@ -85,7 +85,7 @@ class DocumentLoader:
                     )
                 )
         return pages
-    
+
     @staticmethod
     async def load_excel(path: str | Path) -> list[Document]:
         """Load an Excel file as a single document.

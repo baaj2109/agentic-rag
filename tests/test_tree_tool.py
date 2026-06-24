@@ -22,7 +22,7 @@ async def test_tree_tool_format():
         try:
             # We need to adapt the tool to use our expected format
             result = await tree("")
-            
+
             # This is what we expect based on user's snippet
             assert "📁 dir1/" in result
             assert "📄 file1.txt" in result

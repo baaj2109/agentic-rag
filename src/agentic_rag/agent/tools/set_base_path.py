@@ -16,6 +16,6 @@ async def set_base_path(path: str) -> str:
         return f"Error: Directory '{path}' does not exist."
     if not p.is_dir():
         return f"Error: '{path}' is not a directory."
-    
+
     # print(f"[bold green] [set base path]path[/bold green] [gray]{p}[/gray]")
     return f"Success: Base search path has been changed to {p}. All subsequent file tool calls will be relative to this path."

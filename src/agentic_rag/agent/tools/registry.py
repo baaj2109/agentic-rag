@@ -303,7 +303,7 @@ class ToolRegistry:
         fn = self._tools.get(name)
         if not fn:
             return f"Error: unknown tool '{name}'"
-        
+
         # Inject file_search_path for relevant tools
         if name in ("list_files", "read_file", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path

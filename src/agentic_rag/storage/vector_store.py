@@ -28,7 +28,7 @@ class VectorStore:
         """
         # 根據設定選擇 ChromaDB 連線模式，並使用快取避免重複建立 Client
         cache_key = f"{settings.vector_store_type}:{settings.chroma_host}:{settings.chroma_port}:{settings.chroma_persist_dir}"
-        
+
         with VectorStore._lock:
             if cache_key in VectorStore._client_cache:
                 self.client = VectorStore._client_cache[cache_key]

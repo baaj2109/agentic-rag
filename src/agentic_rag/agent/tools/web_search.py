@@ -23,14 +23,14 @@ async def web_search(query: str) -> str:
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"})
-            
+
             if resp.status_code == 403:
                 return "Error: Web search service (DuckDuckGo) blocked the request. Please try again later or use local tools."
-                
+
             resp.raise_for_status()
             soup = BeautifulSoup(resp.text, "html.parser")
             results = []
-            
+
             # 檢查結果區塊是否存在
             items = soup.select(".result__body")
             if not items:

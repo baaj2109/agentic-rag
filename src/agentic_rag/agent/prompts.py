@@ -29,7 +29,7 @@ Summarize the conversation history. Focus on preserving CRITICAL technical detai
 1. Exact file paths and directory structures discovered.
 2. Function names, class names, and API endpoints identified.
 3. Specific findings from tool executions (e.g., "Found route /api/v1/auth in auth.py").
-4. **Failed attempts**: Document tool calls or search patterns that yielded NO results, or directories that were found to be empty/irrelevant. 
+4. **Failed attempts**: Document tool calls or search patterns that yielded NO results, or directories that were found to be empty/irrelevant.
 5. **Skip reasons**: Why certain paths or files were intentionally ignored.
 6. The current goal or pending tasks.
 

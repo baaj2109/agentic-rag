@@ -179,7 +179,7 @@ async def index_file(file: UploadFile, chunk_size: int = 512, chunk_overlap: int
 
     filename = file.filename or f"upload_{uuid.uuid4().hex[:8]}"
     content = await file.read()
-    
+
     import tempfile
     # 使用 NamedTemporaryFile 作為 context manager 確保自動刪除
     with tempfile.NamedTemporaryFile(suffix=f"_{filename}", delete=True) as temp:

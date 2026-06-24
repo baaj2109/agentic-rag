@@ -4,8 +4,8 @@ from rich.prompt import Prompt
 
 async def ask_user(question: str, options: list[str] | None = None, allow_other: bool = True) -> str:
     """Ask the user a question with optional choices and wait for their response.
-    
-    Use this tool to get permission for sensitive operations, 
+
+    Use this tool to get permission for sensitive operations,
     clarify ambiguous requests, or ask for missing information.
 
     Args:
@@ -18,13 +18,13 @@ async def ask_user(question: str, options: list[str] | None = None, allow_other:
     """
     def _ask():
         prompt_text = f"\n[bold yellow]Agent is asking:[/bold yellow] {question}"
-        
+
         choices = options.copy() if options else None
         if choices and allow_other:
             choices.append("Other")
-            
+
         response = Prompt.ask(prompt_text, choices=choices)
-        
+
         if response == "Other" and options:
             return Prompt.ask("[bold cyan]Please enter your custom response[/bold cyan]")
         return response

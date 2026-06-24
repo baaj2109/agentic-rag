@@ -18,7 +18,7 @@ async def test_query_handles_dict_return():
     graph._graph.ainvoke = AsyncMock(return_value=mock_state_dict)
 
     result = await graph.query("test question")
-    
+
     assert isinstance(result, AgentState)
     assert result.answer == "mocked answer"
     assert result.question == "test question"

@@ -9,8 +9,8 @@ from agentic_rag.models.schemas import Chunk, Document
 
 class TextChunker:
     """Splits documents into fixed-size overlapping chunks for embedding and retrieval.
-    
-    Uses recursive splitting to prefer breaking at logical boundaries (paragraphs, 
+
+    Uses recursive splitting to prefer breaking at logical boundaries (paragraphs,
     sentences, spaces) before resorting to character-count cuts.
     """
 
@@ -29,16 +29,16 @@ class TextChunker:
             list[Chunk]: Chunks of up to ``chunk_size`` characters each.
         """
         raw_chunks = self._split_text(doc.content, self.separators)
-        
+
         # 合併小區塊並處理重疊
         final_chunks: list[Chunk] = []
         current_text = ""
         current_start = 0
-        
+
         for i, chunk_text in enumerate(raw_chunks):
             if not chunk_text.strip():
                 continue
-                
+
             if len(current_text) + len(chunk_text) > self.chunk_size and current_text:
                 # 儲存當前累積的文字為一個 Chunk
                 # 使用內容的 Hash 作為 ID 實作等冪性，防止重複索引
@@ -57,13 +57,13 @@ class TextChunker:
                         document_id=doc.id or chunk_id,
                     )
                 )
-                
+
                 # 處理重疊：保留末尾一部分文字
                 overlap_text = current_text[-self.overlap:] if self.overlap > 0 else ""
                 # 如果重疊文字本身就超過 chunk_size，則取一部分
                 if len(overlap_text) >= self.chunk_size:
                     overlap_text = overlap_text[-self.chunk_size // 2:]
-                
+
                 current_start += len(current_text) - len(overlap_text)
                 current_text = overlap_text + chunk_text
             else:
@@ -87,7 +87,7 @@ class TextChunker:
                     document_id=doc.id or chunk_id,
                 )
             )
-            
+
         return final_chunks
 
     def _split_text(self, text: str, separators: list[str]) -> list[str]:
@@ -104,13 +104,13 @@ class TextChunker:
                 separator = s
                 new_separators = separators[i + 1:]
                 break
-        
+
         # 進行切割
         if separator:
             splits = text.split(separator)
         else:
             splits = list(text)
-            
+
         # 遞迴檢查每一段是否超過大小
         for i, s in enumerate(splits):
             if len(s) <= self.chunk_size:
@@ -125,7 +125,7 @@ class TextChunker:
                         final_chunks.append(s[i:i + self.chunk_size])
                 else:
                     final_chunks.extend(self._split_text(s, new_separators))
-                    
+
         return final_chunks
 
     def chunk_documents(self, docs: list[Document]) -> list[Chunk]:

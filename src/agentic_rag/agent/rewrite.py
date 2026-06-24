@@ -5,7 +5,7 @@ import time
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
 
-REWRITE_PROMPT = """You are a query expansion specialist. 
+REWRITE_PROMPT = """You are a query expansion specialist.
 Rewrite the following question to improve retrieval and tool selection.
 
 Rules:

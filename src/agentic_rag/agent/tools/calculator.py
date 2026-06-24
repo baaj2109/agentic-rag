@@ -56,7 +56,7 @@ async def calculator(expression: str) -> str:
         return "Error: Expression too long (max 500 chars)."
 
     safe_expr = expression.replace("^", "**")
-    
+
     allowed_funcs = {
         "abs": abs, "round": round, "min": min, "max": max, "sum": sum,
         "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
@@ -69,10 +69,10 @@ async def calculator(expression: str) -> str:
     try:
         # 1. 解析為 AST
         tree = ast.parse(safe_expr, mode='eval')
-        
+
         # 2. 驗證 AST 安全性
         _verify_expression(tree, allowed_funcs, allowed_names)
-        
+
         # 3. 執行運算
         # 即使通過了 AST 驗證，我們依然在 restricted globals 中執行
         allowed = {**allowed_funcs, **allowed_names}
