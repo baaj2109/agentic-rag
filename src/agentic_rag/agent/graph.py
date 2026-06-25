@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-import uuid
-from typing import Any, Callable, Awaitable
+from typing import Callable, Awaitable
 from pathlib import Path
 
 from langgraph.graph import END, StateGraph
@@ -387,6 +386,9 @@ class AgentGraph:
         if not state.allow_web_search:
             tools = [t for t in tools if t["function"]["name"] != "web_search"]
 
+        # 在 LLM 呼叫前建立 Langfuse span
+        think_span = self._current_trace.span("agent_think", input={"messages_count": len(messages)}) if self._current_trace else None
+
         # 根據設定選擇使用 DSPy 或直接 LLM
         if settings.dspy_enabled:
             from agentic_rag.dspy_module import DSPyAgentCaller
@@ -418,17 +420,13 @@ class AgentGraph:
                 result["tool_calls"] = parsed
                 result["content"] = content
 
-        # 紀錄 Langfuse span：agent 思考步驟
-        if self._current_trace:
+        # 結束 Langfuse span
+        if think_span:
             tc_info = result.get("tool_calls")
-            self._current_trace.span(
-                "agent_think",
-                input={"messages_count": len(messages)},
-                output={
-                    "content_preview": result.get("content", "")[:200],
-                    "tool_calls": [t["function"]["name"] for t in tc_info] if tc_info else None,
-                },
-            )
+            think_span.end(output={
+                "content_preview": result.get("content", "")[:200],
+                "tool_calls": [t["function"]["name"] for t in tc_info] if tc_info else None,
+            })
 
         self._debug_log("agent_node", {}, {
             "content_preview": result.get("content", "")[:200],
@@ -554,20 +552,15 @@ class AgentGraph:
                 answer=candidate_answer,
                 chunks=chunks_text or "(none retrieved)",
             )
+            reflect_span = self._current_trace.span("reflect", input={"question": question}) if self._current_trace else None
             result = await self.llm.generate(
                 [{"role": "system", "content": prompt}],
                 temperature=0.0,
                 max_tokens=200,
             )
             content = result.get("content", "")
-
-        # 紀錄 Langfuse span：反思驗證
-        if self._current_trace:
-            self._current_trace.span(
-                "reflect",
-                input={"question": question},
-                output={"verdict": "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"},
-            )
+            if reflect_span:
+                reflect_span.end(output={"verdict": "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"})
 
         # 檢查 LLM 是否認為答案足夠（只取前 60 字元，忽略後面可能有的解釋）
         if "SUFFICIENT" in content.upper()[:60]:
@@ -701,11 +694,18 @@ class AgentGraph:
                     })
                     continue
 
+            # 在工具執行前建立 Langfuse span
+            tool_span = self._current_trace.span(f"tool_{name}", input={"arguments": arguments}) if self._current_trace else None
+
             # 呼叫 ToolRegistry 執行具體工具邏輯
             if name == "ask_user" and self.on_ask_user:
                 output = await self.on_ask_user(arguments.get("question", ""))
             else:
                 output = await self.tools.execute(name, arguments, file_search_path=state.file_search_path)
+
+            # 結束 Langfuse span
+            if tool_span:
+                tool_span.end(output={"result_preview": output[:300]})
 
             # 動態更新工作路徑
             if name == "set_base_path" and not output.startswith("Error"):
@@ -720,14 +720,6 @@ class AgentGraph:
                     if isinstance(task, str) and task.strip():
                         state.input_queue.append(task)
                         self._debug_log("execute_tool", {"action": "queue_updated"}, {"queue": state.input_queue})
-
-            # 紀錄 Langfuse span
-            if self._current_trace:
-                self._current_trace.span(
-                    f"tool_{name}",
-                    input={"arguments": arguments},
-                    output={"result_preview": output[:300]},
-                )
 
             new_messages.append({
                 "role": "tool",
@@ -866,6 +858,7 @@ class AgentGraph:
 
             if self._current_trace:
                 self._current_trace.end(output=state.answer)
+            await self._tracer.ashutdown()
 
             # 6. 清理：移除答案中殘留的特殊標籤或工具格式
             if state.answer:
