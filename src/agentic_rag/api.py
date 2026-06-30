@@ -14,7 +14,6 @@ from agentic_rag.config import settings
 from agentic_rag.ingestion.chunker import TextChunker
 from agentic_rag.ingestion.loader import DocumentLoader
 from agentic_rag.llm.client import EmbeddingClient
-from agentic_rag.models.schemas import Document
 from agentic_rag.storage.vector_store import VectorStore
 
 
@@ -65,6 +64,8 @@ async def lifespan(app: FastAPI):
     app.state.store = VectorStore()
     app.state.embeddings = EmbeddingClient()
     yield
+    # shutdown: flush Langfuse
+    await app.state.graph._tracer.ashutdown()
 
 
 app = FastAPI(title="Agentic RAG API", version="0.1.0", lifespan=lifespan)

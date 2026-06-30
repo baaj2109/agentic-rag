@@ -171,7 +171,7 @@ class LLMClient:
         """Internal generation method with retry decorator."""
         usage = None
         if self.provider == "anthropic":
-            result = await self._generate_anthropic(**kwargs)
+            result,usage = await self._generate_anthropic(**kwargs)
         else:
 
             resp = await self._client.chat.completions.create(**kwargs)
@@ -237,7 +237,12 @@ class LLMClient:
 
         resp = await self._client.messages.create(**create_kwargs)
         content = resp.content[0].text if resp.content else ""
-        return {"role": "assistant", "content": content}
+        usage = {
+            "input": resp.usage.input_tokens,
+            "output": resp.usage.output_tokens,
+            "total": resp.usage.output_tokens + resp.usage.input_tokens
+        }
+        return {"role": "assistant", "content": content}, usage
 
 
 class EmbeddingClient:

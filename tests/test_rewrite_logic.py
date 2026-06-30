@@ -1,5 +1,4 @@
 import pytest
-import asyncio
 from agentic_rag.agent.rewrite import rewrite_question
 
 @pytest.mark.asyncio

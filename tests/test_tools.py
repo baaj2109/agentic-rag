@@ -9,7 +9,6 @@ import pytest
 from agentic_rag.agent.tools import ToolRegistry
 from agentic_rag.agent.tools.markitdown import markitdown
 from agentic_rag.agent.tools.read_file import read_file
-from agentic_rag.config import settings
 
 
 @pytest.mark.asyncio

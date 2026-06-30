@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 import typer
 from rich.console import Console
@@ -89,9 +88,9 @@ def index(
 def stats():
     """Show vector store statistics."""
     store = VectorStore()
-    console.print(f"[bold]Vector Store Stats[/bold]")
+    console.print("[bold]Vector Store Stats[/bold]")
     console.print(f"  Total chunks: {store.count()}")
-    console.print(f"\n[bold]Settings[/bold]")
+    console.print("\n[bold]Settings[/bold]")
     setting_dict = settings.__dict__
     for k,v in setting_dict.items():
         console.print(f"  {k:<20}: {v}")

@@ -28,7 +28,6 @@ def test_chunk_overlap():
     doc = Document(content=text)
     chunker = TextChunker(chunk_size=300, overlap=50)
     chunks = chunker.chunk_documents([doc])
-    expected_first = 300
     expected_second = 300 - 50
     assert chunks[1].metadata["chunk_start"] == expected_second
 

@@ -1,4 +1,3 @@
-import pytest
 import json
 from agentic_rag.llm.client import LLMClient
 from agentic_rag.config import settings

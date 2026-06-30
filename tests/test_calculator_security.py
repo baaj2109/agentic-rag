@@ -1,5 +1,4 @@
 import pytest
-import asyncio
 from agentic_rag.agent.tools.calculator import calculator
 
 @pytest.mark.asyncio

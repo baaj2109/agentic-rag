@@ -1,7 +1,6 @@
 import pytest
 from pathlib import Path
 import tempfile
-import asyncio
 from agentic_rag.agent.graph import AgentGraph
 
 @pytest.mark.asyncio

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import uuid
-from typing import Any
 
 from agentic_rag.models.schemas import Chunk, Document
 

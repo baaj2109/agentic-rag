@@ -6,7 +6,6 @@ from agentic_rag.agent.tools import calculator, list_files, markitdown, read_fil
 
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
-from agentic_rag.config import settings
 from agentic_rag.llm.client import EmbeddingClient
 from agentic_rag.storage.vector_store import VectorStore
 
@@ -178,7 +177,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "set_base_path",
-                    "description": "Change the base directory for all file operations. Use this when you need to explore a different project or if the user explicitly asks to switch directories.",
+                    "description": "Change the base directory for all file operations. Use this when you need to explore a different project or if the user explicitly asks to switch directories. You must call `ask_user` first to confirm, then call this tool to perform the switch.",
                     "parameters": {
                         "type": "object",
                         "properties": {

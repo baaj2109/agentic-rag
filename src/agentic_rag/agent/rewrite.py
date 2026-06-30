@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import time
-
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
 
@@ -32,12 +30,11 @@ async def rewrite_question(question: str, history: str = "", llm: LLMClient | No
     Returns:
         str: Rewritten question.
     """
-    start = time.time()
     if llm is None:
         llm = LLMClient()
 
     if settings.debug:
-        print(f"\n─── [rewrite] ───")
+        print("\n─── [rewrite] ───")
         print(f"  in.question = {question[:200]}")
         if history:
             print(f"  in.history_len = {len(history)}")

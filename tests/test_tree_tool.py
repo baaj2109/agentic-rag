@@ -1,7 +1,6 @@
 import pytest
 from pathlib import Path
 import tempfile
-import shutil
 from agentic_rag.agent.tools.tree import tree
 
 @pytest.mark.asyncio

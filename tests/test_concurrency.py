@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch
 import pytest
 from agentic_rag.agent.graph import AgentGraph
 

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from agentic_rag.models.schemas import Query
-from agentic_rag.storage.vector_store import VectorStore
 
 
 async def retrieve(self: object, query: str) -> str:

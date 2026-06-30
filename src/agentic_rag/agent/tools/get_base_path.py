@@ -1,5 +1,4 @@
 from __future__ import annotations
-from rich import print
 from agentic_rag.config import settings
 
 async def get_base_path(base_path: str | None = None) -> str:

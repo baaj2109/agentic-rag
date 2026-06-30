@@ -1,5 +1,4 @@
 from __future__ import annotations
-from rich import print
 from pathlib import Path
 
 async def set_base_path(path: str) -> str:

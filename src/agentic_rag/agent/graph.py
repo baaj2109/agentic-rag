@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Callable, Awaitable
@@ -28,7 +29,7 @@ Before diving deep into files:
 1. **Visualize First**: You MUST call the `tree` tool to get an immediate visual overview of the project structure.
 2. **Evaluate First**: Analyze the directory tree output.
 3. **Know Your Path**: If you are unsure of the current base directory, or if the user asks "Where are we?" or "What is the search path?", you MUST use the `get_base_path` tool immediately. DO NOT try to guess or search for this information in code files.
-4. **Strict Confirmation for Path Switching**: Under ALL circumstances, you MUST first use the `ask_user` tool to get explicit confirmation before calling the `set_base_path` tool. Even if the user explicitly tells you to "switch to [path]", you MUST ask for confirmation (e.g., "Confirming: Do you want me to switch the base directory to [path]?") before executing the actual switch. This is a non-bypassable security requirement.
+4. **Strict Confirmation for Path Switching**: Under ALL circumstances, you MUST first use the `ask_user` tool to get explicit confirmation before calling the `set_base_path` tool. Even if the user explicitly tells you to "switch to [path]", you MUST ask for confirmation (e.g., "Confirming: Do you want me to switch the base directory to [path]?") before executing the actual switch. After the user confirms, you MUST proceed to call `set_base_path` to actually perform the switch — asking alone does not change the directory. This is a non-bypassable security requirement.
 
 5. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories.
 6. **Report & Decide**: If you are unsure which directory contains targets, report the structure and ask the user for guidance.
@@ -811,13 +812,14 @@ class AgentGraph:
 
             if resume:
                 # 使用原子化 update_state 更新狀態，防止併發競爭
+                existing_messages = snapshot.values.get("messages", []) if snapshot else []
                 update_data = {
                     "question": question,
                     "rewritten_question": rewritten,
                     "answer": "",
                     "finished": False,
                     "max_steps": 30,
-                    "messages": [{"role": "user", "content": question}],
+                    "messages": existing_messages + [{"role": "user", "content": question}],
                 }
                 if file_search_path is not None:
                     update_data["file_search_path"] = file_search_path
@@ -836,7 +838,13 @@ class AgentGraph:
                 initial = AgentState(**state_data).model_dump()
 
             # 3. 執行圖任務：啟動 LangGraph 狀態機執行 agent → tool → reflect 循環
-            final = await self._graph.ainvoke(initial, config)
+            try:
+                final = await self._graph.ainvoke(initial, config)
+            except asyncio.CancelledError:
+                # 取消時重新保存乾淨的 state，確保下一輪能正確恢復上下文
+                if resume:
+                    await self._graph.aupdate_state(config, update_data)
+                raise
 
             state = AgentState(**final)
 

@@ -237,7 +237,7 @@ class DSPyAgentCaller:
             # 策略 2：如果 JSON 解析失敗，嘗試解析 "key=value" 格式
             if not parsed_args and first_key:
                 kv_m = re.match(
-                    rf"(\w+)\s*=\s*(.+)", raw_args, re.DOTALL
+                    r"(\w+)\s*=\s*(.+)", raw_args, re.DOTALL
                 )
                 if kv_m and kv_m.group(1) in props:
                     parsed_args[kv_m.group(1)] = kv_m.group(2).strip().strip("'\"")
@@ -424,8 +424,9 @@ class DSPyCompilationPipeline:
         """
         correct = 0
         total = len(testset)
+        reflect = DSPyReflector(self.lm)
         for ex in testset:
-            is_sufficient, _ = reflect.call(ex["question"], ex["answer"], ex.get("chunks", "")) # type: ignore
+            is_sufficient, _ = reflect.call(ex["question"], ex["answer"], ex.get("chunks", ""))
             if is_sufficient == (ex.get("expected_verdict") == "SUFFICIENT"):
                 correct += 1
 
