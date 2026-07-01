@@ -124,7 +124,7 @@ class Spinner:
     def _update(self) -> None:
         char = self._CHARS[self._idx % len(self._CHARS)]
         self._widget.update(
-            f"[bold italic green]  {char}  Agent is thinking...[/bold italic green]"
+            f"[bold italic green]  {char}  Agent processing...[/bold italic green]"
         )
 
 
@@ -502,6 +502,12 @@ class TUI(App):
 
             self._graph.on_ask_user = handle_ask_user
 
+            async def handle_status(msg: str):
+                self._add_chat_message(
+                    Text(f"  {msg}", style = "dim italic"),
+                    add_sep = False,
+                )
+            self._graph.on_status = handle_status
             # DEBUG=True 時將 stdout 的 print() 導到 debug pane
             if settings.debug:
                 debug_log = self.query_one("#debug-log", RichLog)

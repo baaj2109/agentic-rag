@@ -34,7 +34,9 @@ class AgentGraph:
 
     _checkpointer = None
 
-    def __init__(self, on_ask_user: Callable[[str], Awaitable[str]] | None = None):
+    def __init__(self,
+                on_ask_user: Callable[[str], Awaitable[str]] | None = None,
+                on_status: Callable[[str], Awaitable[None]] | None = None):
         # 初始化向量儲存、LLM 客戶端和工具註冊表
         self.store = VectorStore()
         self.llm = LLMClient()
@@ -43,6 +45,7 @@ class AgentGraph:
         self._graph = self._build_graph()
         self._tracer = get_tracer()
         self._current_trace = None  # Langfuse trace for the current query
+        self.on_status = on_status
 
     def _debug_log(self, node: str, input_data, output_data):
         """Log node execution details if debug mode is enabled.
@@ -216,6 +219,10 @@ class AgentGraph:
         Returns:
             dict: Updated state with the assistant's response.
         """
+
+        if self.on_status:
+            await self.on_status("Agent thinking...")
+
         self._debug_log("agent_node", {
             "question": state.question,
             "rewritten_question": state.rewritten_question or "(not used)",
@@ -458,6 +465,8 @@ class AgentGraph:
         if state.plan and state.plan_index < len(state.plan):
             return {}
 
+        if self.on_status:
+            await self.on_status("Agent planning...")
         context = ""
         if state.plan:
             done = [f"✓ {s}" for i, s in enumerate(state.plan) if i < state.plan_index]
@@ -470,7 +479,7 @@ class AgentGraph:
         ) + context
 
 
-        plan_span = self._current_trace.span(f"plan", input={"message": prompt}) if self._current_trace else None
+        plan_span = self._current_trace.span("plan", input={"message": prompt}) if self._current_trace else None
 
         result = await self.llm.generate(
             [{"role": "user", "content": prompt}],
@@ -515,6 +524,10 @@ class AgentGraph:
 
     async def _reflect(self, state: AgentState) -> dict:
         self._debug_log("reflect", {"message":state.messages,"answer": state.answer, "finished": state.finished}, {})
+
+        if self.on_status:
+            await self.on_status("Agent reflecting...")
+
         if not (state.finished and state.answer):
             self._debug_log("reflect", {}, {"skipped": "no answer"})
             return {}
@@ -643,6 +656,50 @@ class AgentGraph:
                 return True
         return False
 
+
+    @staticmethod
+    def _build_tool_status(name: str, arguments: dict) -> str:
+        LABELS = {
+            "retrieve":       "Searching knowledge base",
+            "file_search":    "Searching files",
+            "read_file":      "Reading",
+            "list_files":     "Listing",
+            "tree":           "Viewing directory tree",
+            "calculator":     "Calculating",
+            "web_search":     "Searching web",
+            "ask_user":       "Asking you",
+            "submit_answer":  "Preparing answer",
+            "set_base_path":  "Switching to",
+            "get_base_path":  "Getting base path",
+            "add_to_queue":   "Adding to queue",
+            "markitdown":     "Converting",
+        }
+
+        KEY_MAP = {
+            "retrieve":      "query",
+            "file_search":   "pattern",
+            "read_file":     "path",
+            "list_files":    "directory",
+            "tree":          "directory",
+            "calculator":    "expression",
+            "web_search":    "query",
+            "set_base_path": "path",
+            "ask_user":      "question",
+            "add_to_queue":  "task",
+            "markitdown":    "path",
+        }
+
+        label = LABELS.get(name, f"Executing {name}")
+        key = KEY_MAP.get(name)
+        postfix = "..."
+        if key and key in arguments:
+            detail = str(arguments[key])
+            if len(detail) > 80:
+                detail = detail[:77] + postfix
+            return f"{label}: {detail}{postfix}"
+        return f"{label}{postfix}"
+
+
     async def _execute_tool(self, state: AgentState) -> dict:
         """Execute all tool calls in the last message and collect results.
 
@@ -686,6 +743,10 @@ class AgentGraph:
                     "name": name,
                 })
                 continue
+
+            if self.on_status:
+                status_msg = self._build_tool_status(name, arguments)
+                await self.on_status(status_msg)
 
             # submit_answer 是特殊工具，直接設定答案並結束
             if name == "submit_answer":

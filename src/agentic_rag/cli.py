@@ -32,7 +32,11 @@ def query(
     """Ask a question to the agent."""
     async def _run():
         graph = AgentGraph()
-        with console.status("[bold green]Thinking..."):
+        # with console.status("[bold green]Thinking..."):
+        #     result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search, file_search_path=path)
+        status = console.status("[bold green]Thinking...")
+        with status:
+            graph.on_status = lambda msg: status.update(f"[bold green]{msg}")
             result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search, file_search_path=path)
         console.print(Panel(Markdown(result.answer), title="Answer"))
         # 顯示 ReAct 追蹤：列出 assistant 的 tool call 和 tool 回傳結果
@@ -160,6 +164,7 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
                             return response
 
                         graph.on_ask_user = handle_ask_user
+                        graph.on_status = lambda msg: status.update(f"[bold green]{msg}")
                         result = await graph.query(question, thread_id=thread_id, file_search_path=path)
 
                     # 更新佇列狀態供下一輪顯示
