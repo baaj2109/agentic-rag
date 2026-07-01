@@ -225,6 +225,31 @@ def cache_prune():
     shutil.rmtree(settings.temp_folder, ignore_errors=True)
     console.print(f"[yellow]Cache folder pruned: {settings.temp_folder}[/yellow]")
 
+@app.command()
+def graph():
+    """Regenerate agent flow diagram."""
+
+    graph = AgentGraph()
+    app = graph._build_graph()
+    g = app.get_graph()
+
+    # 1. PNG — 直接產生
+    png_data = g.draw_mermaid_png()
+    with open("docs/agent_flow.png", "wb") as f:
+        f.write(png_data)
+    console.print("[green]✓[/green] docs/agent_flow.png")
+
+    # # 2. SVG — 先寫 mermaid source，再用 mmdc 轉
+    # mermaid_src = g.draw_mermaid()
+    # with tempfile.NamedTemporaryFile(suffix=".mmd", delete=False, mode="w") as f:
+    #     f.write(mermaid_src)
+    #     mmd_path = f.name
+    # subprocess.run(
+    #     ["npx", "@mermaid-js/mermaid-cli", "-i", mmd_path, "-o", "docs/agent_flow.svg"],
+    #     check=True,
+    # )
+    # os.unlink(mmd_path)
+    # console.print("[green]✓[/green] docs/agent_flow.svg")
 
 
 if __name__ == "__main__":

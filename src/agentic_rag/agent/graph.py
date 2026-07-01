@@ -9,7 +9,7 @@ from pathlib import Path
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
 
-from agentic_rag.agent.prompts import PROMPT_COMPACTION
+from agentic_rag.agent.prompts import SYSTEM_PROMPT, REFLECT_PROMPT, PROMPT_COMPACTION, PLANNER_PROMPT
 from agentic_rag.agent.rewrite import rewrite_question
 from agentic_rag.agent.tools import ToolRegistry
 from agentic_rag.config import settings
@@ -18,110 +18,14 @@ from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
 from agentic_rag.tracing import get_tracer
 
-SYSTEM_PROMPT = """You are an intelligent MRKL-style research agent. You have access to a knowledge base, file search, calculation, and directory listing tools.
-
-## Language
-
-You MUST strictly output Traditional Chinese (繁體中文) for all non-English responses. DO NOT use Simplified Chinese characters under any circumstances. If the user writes in English, respond in English.
-
-## Directory Structure Strategy
-Before diving deep into files:
-1. **Visualize First**: You MUST call the `tree` tool to get an immediate visual overview of the project structure.
-2. **Evaluate First**: Analyze the directory tree output.
-3. **Know Your Path**: If you are unsure of the current base directory, or if the user asks "Where are we?" or "What is the search path?", you MUST use the `get_base_path` tool immediately. DO NOT try to guess or search for this information in code files.
-4. **Strict Confirmation for Path Switching**: Under ALL circumstances, you MUST first use the `ask_user` tool to get explicit confirmation before calling the `set_base_path` tool. Even if the user explicitly tells you to "switch to [path]", you MUST ask for confirmation (e.g., "Confirming: Do you want me to switch the base directory to [path]?") before executing the actual switch. After the user confirms, you MUST proceed to call `set_base_path` to actually perform the switch — asking alone does not change the directory. This is a non-bypassable security requirement.
-
-5. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories.
-6. **Report & Decide**: If you are unsure which directory contains targets, report the structure and ask the user for guidance.
-
-## CRITICAL RULES
-
-1. **You MUST call a tool in EVERY response**, EXCEPT when you have sufficient information to answer the user's question, in which case you MUST call `submit_answer`.
-
-2. **Stop exploring when information is sufficient.**
-   - If you have discovered the relevant API endpoints through file listing and reading code files, do NOT explore further.
-   - Summarize the API endpoints you have found and call `submit_answer` immediately.
-   - Avoid redundant exploration steps.
-
-## Step-by-Step Directory Exploration
-
-Always start with `list_files()` to see the root structure. Then call `list_files(directory="subdir_name")` on every relevant subdirectory to discover its contents **before** diving into any individual file. For example: `list_files(directory="api")` → `list_files(directory="api/apps")` → `list_files(directory="api/apps/restful_apis")`. Only after listing all files should you start reading them one by one with `read_file`. Do NOT use `file_search` as a substitute for directory exploration.
-
-## Search Techniques
-
-- Use `file_search` with **regex patterns** to find exact code structures (e.g., `manager\\.route`, `@app\\.route`, `def \\w+`)
-- Use the `glob` parameter to narrow searches to specific file types: `glob="*.py"`, `glob="*.md"`
-- When `file_search` returns too many files, add a more specific `glob` pattern to narrow down
-- When reading files, always return absolute paths when citing sources
-
-## Exhaustive Exploration for Comprehensive Questions
-
-When the user asks for ALL items, a complete list, or an exhaustive summary (e.g., "列出所有", "有哪些", "all", "every", "全部", "每個"), you MUST explore every relevant source before answering:
-1. Use `list_files` to discover ALL files in the relevant directories
-2. Read EACH file to extract the items — do NOT stop after finding the first result
-3. Only call `submit_answer` after you have covered ALL available sources
-4. If you are unsure whether you found everything, search more
-
-## MRKL Reasoning Framework
-
-1. **Explore & Analyze**:
-   - Start with `list_files()` to see the root structure.
-   - Then drill into subdirectories: `list_files(directory="api")`, `list_files(directory="api/apps")`, etc.
-   - Is it a math problem? Use `calculator`.
-   - Is it looking for specific file contents, code, or exact terms? Use `file_search`.
-   - Is it a conceptual or natural language question? Use `retrieve`.
-   - Are local tools insufficient? Use `web_search`.
-   - Found a README, docs, or config file with `list_files`? Use `read_file` to inspect it directly.
-
-2. **Execute and Observe**: Use tools sequentially. Observe tool output to decide the next action.
-
-3. **Synthesize**: When you have sufficient information, call `submit_answer`.
-
-## Tools Overview
-
-| Tool | When to Use |
-|------|-------------|
-| `list_files` | List files in a directory to understand structure (Use this first!) |
-| `read_file` | Read full contents of a specific file (use after list_files) |
-| `file_search` | Exact keyword or pattern search within files |
-| `retrieve` | Conceptual or semantic search (use for natural language questions) |
-| `calculator` | Mathematical expressions |
-| `web_search` | Current or external information not in local files |
-
-## Guidelines
-
-- **Tool Selection**: Choose the most precise tool for the task.
-- **Be Thorough**: When file_search results say "Results were truncated" or "CONTINUE searching the remaining files", you MUST call file_search again with `glob='<filename>'` to search the next file. Repeat until you have searched all files or have enough info to answer. Do NOT stop after a truncated result.
-- **Efficiency**: Use the file summary (file + match count) to decide which files are most important to search next. Ask yourself: "do I have enough info to answer, or should I search more files?"
-- **Cite sources**: When you read a file, mention its path as a source.
-"""
-
-REFLECT_PROMPT = """Evaluate whether the agent's response adequately answers the user's question.
-
-Focus on: does the response directly address the question with specific, relevant information?
-Do NOT penalize for missing "evidence" — the agent may have used tools (file_search, web_search) whose results are not shown here.
-
-For questions asking for ALL items (APIs, routes, endpoints, functions, etc.), check that the answer
-is COMPREHENSIVE. If the question uses words like "有哪些", "all", "全部", "list all", "every" and the
-answer only lists a subset, reply INSUFFICIENT with what is missing.
-
-Question: {question}
-
-Agent's response: {answer}
-
-Available knowledge-base chunks (may be empty if agent used other tools):
-{chunks}
-
-Reply with exactly one line beginning with SUFFICIENT or INSUFFICIENT:
-- SUFFICIENT — the response is a proper answer that addresses the question
-- INSUFFICIENT: <the specific information that is still missing or what makes the response inadequate>"""
 
 
 class AgentGraph:
-    """LangGraph-based ReAct loop for the research agent.
+    """LangGraph-based Plan-and-Execute agent.
 
     Nodes
     -----
+    * **planner** — generates or regenerates a step-by-step plan for the query.
     * **agent** — calls the LLM to decide the next action (tool call or final answer).
     * **execute_tool** — runs the selected tool and appends the result to the message list.
     * **reflect** — after ``submit_answer``, verifies answer quality and either
@@ -168,21 +72,29 @@ class AgentGraph:
         """
         workflow = StateGraph(AgentState)
 
-        # 註冊三個核心節點
+        # 註冊三個核心節點 + 規劃節點
+        workflow.add_node("planner", self._plan)
         workflow.add_node("agent", self._call_agent)
         workflow.add_node("execute_tool", self._execute_tool)
         workflow.add_node("reflect", self._reflect)
 
+        # planner → agent
+        workflow.set_entry_point("planner")
+        workflow.add_edge("planner", "agent")
+
         # agent → 有 tool call 就執行工具，否則結束
-        workflow.set_entry_point("agent")
         workflow.add_conditional_edges("agent", self._route, {
             "execute_tool": "execute_tool",
             END: END,
         })
         # 工具執行完後進反思節點
         workflow.add_edge("execute_tool", "reflect")
-        # 反思後：通過就結束，不通過就回 agent 重試
-        workflow.add_conditional_edges("reflect", self._route_after_reflect, {"agent": "agent", END: END})
+        # 反思後：通過就結束，不通過就回 agent 重試或回 planner 重新規劃
+        workflow.add_conditional_edges("reflect", self._route_after_reflect, {
+            "agent": "agent",
+            "planner": "planner",
+            END: END,
+        })
 
         checkpointer = self._build_checkpointer()
         return workflow.compile(checkpointer=checkpointer)
@@ -382,6 +294,15 @@ class AgentGraph:
         # 如果歷史訊息過長，進行壓縮摘要
         messages = await self._compact_messages(messages)
 
+        # 注入當前 plan 狀態到 system message（包含動態 marker）
+        if state.plan and messages and messages[0].get("role") == "system":
+            import re as _re
+            messages[0]["content"] = _re.sub(
+                r"\n+## Current Plan\n.*", "",
+                messages[0]["content"], flags=_re.DOTALL,
+            ).rstrip()
+            messages[0]["content"] += self._format_plan_section(state.plan, state.plan_index)
+
         # 取得工具定義，按權限過濾 web_search
         tools = self.tools.get_definitions()
         if not state.allow_web_search:
@@ -429,11 +350,19 @@ class AgentGraph:
                 "tool_calls": [t["function"]["name"] for t in tc_info] if tc_info else None,
             })
 
+        # 偵測 STEP_DONE 信號，推進 plan_index
+        new_plan_index = state.plan_index
+        content = result.get("content", "")
+        if "[STEP_DONE]" in content and state.plan and state.plan_index < len(state.plan):
+            new_plan_index = min(state.plan_index + 1, len(state.plan))
+            result["content"] = content.replace("[STEP_DONE]", "").strip()
+
         self._debug_log("agent_node", {}, {
             "content_preview": result.get("content", "")[:200],
             "tool_calls": [t["function"]["name"] for t in result.get("tool_calls", [])],
+            "plan_index": new_plan_index,
         })
-        return {"messages": messages + [result], "input_queue": state.input_queue}
+        return {"messages": messages + [result], "input_queue": state.input_queue, "plan_index": new_plan_index}
 
     def _route(self, state: AgentState) -> str:
         """Route from the agent node to either tool execution or termination.
@@ -483,7 +412,106 @@ class AgentGraph:
             return END
         if state.max_steps <= 0:
             return END
+        # 重試多次仍不足 → 重新規劃
+        if state.plan and state.max_steps <= 20:
+            return "planner"
         return "agent"
+
+    @staticmethod
+    def _parse_plan(text: str) -> list[str]:
+        """Parse LLM's numbered-list output into a list of step strings.
+
+        Args:
+            text: Raw LLM output containing a numbered list.
+
+        Returns:
+            list[str]: Extracted steps.
+        """
+        steps: list[str] = []
+        for line in text.strip().split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            # Match "1. step", "1) step", "- step"
+            m = re.match(r"^\d+[\.\)]\s*(.*)", line)
+            if m:
+                step = m.group(1).strip()
+                if step:
+                    steps.append(step)
+                continue
+            m = re.match(r"^-\s*(.*)", line)
+            if m:
+                step = m.group(1).strip()
+                if step:
+                    steps.append(step)
+        return steps
+
+    async def _plan(self, state: AgentState) -> dict:
+        """Planner node: generate or regenerate a step-by-step plan.
+
+        Args:
+            state: Current agent state.
+
+        Returns:
+            dict: Updated state with a new plan and plan_index=0.
+        """
+        if state.plan and state.plan_index < len(state.plan):
+            return {}
+
+        context = ""
+        if state.plan:
+            done = [f"✓ {s}" for i, s in enumerate(state.plan) if i < state.plan_index]
+            if done:
+                context = "\n\nCompleted so far:\n" + "\n".join(done)
+            context += "\n\nThe previous plan was not sufficient. Create a better plan."
+
+        prompt = PLANNER_PROMPT.format(
+            question=state.rewritten_question or state.question,
+        ) + context
+
+
+        plan_span = self._current_trace.span(f"plan", input={"message": prompt}) if self._current_trace else None
+
+        result = await self.llm.generate(
+            [{"role": "user", "content": prompt}],
+            temperature=0.0,
+            max_tokens=512,
+        )
+        steps = self._parse_plan(result.get("content", ""))
+
+        self._debug_log("plan", {}, {"result": result, "steps": steps})
+
+        if plan_span:
+            plan_span.end(output={"plan": steps})
+
+        return {"plan": steps, "plan_index": 0}
+
+    def _format_plan_section(self, plan: list[str], plan_index: int) -> str:
+        """Build the plan section string with dynamic markers for the system prompt.
+
+        Args:
+            plan: List of plan steps.
+            plan_index: Current step index.
+
+        Returns:
+            str: Formatted plan section to inject into the system message.
+        """
+        if not plan:
+            return ""
+        lines: list[str] = []
+        for i, step in enumerate(plan):
+            if i < plan_index:
+                marker = "✓"
+            elif i == plan_index:
+                marker = "→"
+            else:
+                marker = " "
+            lines.append(f"[{marker}] {step}")
+        return (
+            "\n\n## Current Plan\n"
+            + "\n".join(lines)
+            + "\n\nFollow the plan. Complete the current step (marked →), then include [STEP_DONE] in your next response to advance the plan. When all steps are done, call submit_answer."
+        )
 
     async def _reflect(self, state: AgentState) -> dict:
         self._debug_log("reflect", {"message":state.messages,"answer": state.answer, "finished": state.finished}, {})
@@ -820,6 +848,8 @@ class AgentGraph:
                     "finished": False,
                     "max_steps": 30,
                     "messages": existing_messages + [{"role": "user", "content": question}],
+                    "plan": [],
+                    "plan_index": 0,
                 }
                 if file_search_path is not None:
                     update_data["file_search_path"] = file_search_path

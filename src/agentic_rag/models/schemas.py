@@ -41,3 +41,5 @@ class AgentState(BaseModel):
     allow_web_search: bool = True
     file_search_path: str | None = None
     input_queue: list[str] = Field(default_factory=list)
+    plan: list[str] = Field(default_factory=list)
+    plan_index: int = 0
