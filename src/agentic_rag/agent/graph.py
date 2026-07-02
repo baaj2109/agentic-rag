@@ -897,6 +897,9 @@ class AgentGraph:
             if resume and snapshot and "messages" in snapshot.values:
                 history_text = self._format_history(snapshot.values["messages"][-5:])
 
+            if self.on_status:
+                await self.on_status("Rewriting question...")
+
             rewritten = await rewrite_question(question, history=history_text, llm=self.llm)
 
             if resume:
