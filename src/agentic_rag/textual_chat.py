@@ -206,6 +206,13 @@ class TUI(App):
         margin: 0 1 0 2;
         display: none;
     }
+    #cancel-confirm {
+        height: 1;
+        margin: 0 1;
+        display: none;
+        background: $boost;
+        text-align: center;
+    }
     #debug-log {
         height: 8;
         border: round $error;
@@ -237,6 +244,7 @@ class TUI(App):
         self._pending_questions: list[str] = []         # 等待處理的使用者問題
         self._chat_messages: list[Any] = []             # chat-log 內容緩衝區
         self._spinner: Spinner | None = None            # spinner 動畫實例
+        self._confirm_timer: Timer | None = None        # 5 秒 auto-dismiss timer
 
     def compose(self) -> ComposeResult:
         """Build the widget tree: header, queue panel, chat log, debug pane, input."""
@@ -244,6 +252,7 @@ class TUI(App):
         yield RichLog(id="queue-log", highlight=True, markup=True)
         yield ChatLog(id="chat-log", highlight=True, markup=True)
         yield Static(id="spinner")
+        yield Static(id="cancel-confirm")
         yield RichLog(id="debug-log", highlight=True, markup=True)
         yield HistoryInput(id="chat-input", placeholder="Type your message and press Enter...")
 
@@ -399,21 +408,42 @@ class TUI(App):
         self.push_screen(MessagePopup(text))
 
     def key_escape(self) -> None:
-        """Cancel the current agent task and clear pending questions."""
-        cancelled = False
+        """Cancel the current agent task with double-ESC confirmation."""
+        if self._agent_task is not None and not self._agent_task.done():
+            confirm = self.query_one("#cancel-confirm", Static)
+            if confirm.display:
+                self._execute_cancel()
+            else:
+                confirm.display = True
+                confirm.update("[bold yellow] Press ESC again to cancel (auto-dismiss in 5s) [/bold yellow]")
+                if self._confirm_timer is not None:
+                    self._confirm_timer.reset(5)
+                else:
+                    self._confirm_timer = self.set_timer(5, self._dismiss_cancel_confirm)
+
+    def _execute_cancel(self) -> None:
+        """Actually cancel the agent task."""
+        self._dismiss_cancel_confirm()
         if self._agent_task is not None and not self._agent_task.done():
             self._agent_task.cancel()
             self._pending_questions.clear()
             self._refresh_queue_display()
-            cancelled = True
         if self._spinner is not None and self._spinner.running:
             self._stop_spinner()
         self._ask_user_future = None
         self._focus_input()
-        if cancelled:
-            self._add_chat_message(
-                Text("Cancelled", style="yellow")
-            )
+        self._add_chat_message(
+            Text("Cancelled", style="yellow")
+        )
+
+    def _dismiss_cancel_confirm(self) -> None:
+        """Hide the cancel-confirm bar."""
+        if self._confirm_timer is not None:
+            self._confirm_timer.stop()
+            self._confirm_timer = None
+        confirm = self.query_one("#cancel-confirm", Static)
+        confirm.display = False
+        confirm.update("")
 
     def _start_agent(self, question: str) -> None:
         """Create an asyncio task to run the agent.
@@ -432,6 +462,8 @@ class TUI(App):
         question = event.value.strip()
         if not question:
             return
+
+        self._dismiss_cancel_confirm()
 
         input_widget = self.query_one("#chat-input", HistoryInput)
         input_widget.add_to_history(question)
@@ -537,6 +569,7 @@ class TUI(App):
         finally:
             # 停止旋轉動畫
             self._stop_spinner()
+            self._dismiss_cancel_confirm()
             # 無論正常結束或發生錯誤，都確保 focus 回到 input
             self._focus_input()
             self._ask_user_future = None
