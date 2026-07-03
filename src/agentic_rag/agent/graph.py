@@ -119,6 +119,18 @@ class AgentGraph:
         else:
             AgentGraph._checkpointer = MemorySaver()
         return AgentGraph._checkpointer
+    def _build_state_update(self, state: AgentState, updates: dict) -> dict:
+        unknown = set(updates) - {
+            "messages","answer","finished","max_steps","plan",
+            "plan_index","reflect_failures","file_search_path",
+            "input_queue","retrieved_chunks","allow_web_search"
+        }
+        if unknown:
+            self._debug_log("state_update", {}, {"unknown_fields": list(unknown)})
+        self._debug_log("state_update", {"fields": list(updates.keys())}, updates)
+        return updates
+
+
 
     def _format_history(self, messages: list[dict]) -> str:
         """Format a list of chat messages into a readable string for compaction.
@@ -234,10 +246,10 @@ class AgentGraph:
         }, {})
         # 步數用盡時強制結束
         if state.max_steps <= 0:
-            return {"messages": list(state.messages) + [{
+            return self._build_state_update(state,{"messages": list(state.messages) + [{
                 "role": "assistant",
                 "content": "I have exhausted my available steps without finding a sufficient answer. Please rephrase your question or try a different approach.",
-            }]}
+            }]})
 
         messages = list(state.messages)
 
@@ -246,7 +258,7 @@ class AgentGraph:
         if updated_queue:
             next_task = updated_queue.pop(0)
             messages.append({"role": "user", "content": f"New task from queue: {next_task}"})
-            state.input_queue = updated_queue
+            # state.input_queue = updated_queue
 
         # 1. 準備基礎 System Prompt (包含工具定義與策略)
         system_content = SYSTEM_PROMPT
@@ -331,7 +343,7 @@ class AgentGraph:
             self._debug_log("agent_node", {}, {"retry": "empty response, forcing tool call"})
             fmt_hint = ""
             if settings.llm_provider not in ("openai", "anthropic"):
-                fmt_hint = " Use format: <|tool_call|>call:tool_name{arg: <|\"|\">value<|\"|\">}<|tool_call|>"
+                fmt_hint = ' Use JSON format: {"tool_call": {"name": "tool_name", "arguments": {...}}}'
             retry_messages = list(messages) + [
                 {"role": "user", "content": f"You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it.{fmt_hint}"},
             ]
@@ -369,7 +381,12 @@ class AgentGraph:
             "tool_calls": [t["function"]["name"] for t in result.get("tool_calls", [])],
             "plan_index": new_plan_index,
         })
-        return {"messages": messages + [result], "input_queue": state.input_queue, "plan_index": new_plan_index}
+
+        return self._build_state_update(state, {
+            "messages": messages + [result],
+            "input_queue": state.input_queue,
+            "plan_index": new_plan_index
+        })
 
     def _route(self, state: AgentState) -> str:
         """Route from the agent node to either tool execution or termination.
@@ -398,12 +415,31 @@ class AgentGraph:
             if "submit_answer" in content:
                 return END
 
+            # 偵測無 tool call 意圖的長篇自介文字，直接結束（不進 execute_tool）
+            if self._looks_like_self_intro(content):
+                return END
+
             # 若不是最終回答，為了兼容現有 React 邏輯與測試，
             # 任何包含內容但沒有顯式 tool_calls 的回答，我們暫時預設它可能含有未解析的工具調用，
             # 因此導向 execute_tool，讓它嘗試解析。
             return "execute_tool"
 
         return END
+
+    @staticmethod
+    def _looks_like_self_intro(content: str) -> bool:
+        """偵測長篇自介文字，避免進入 execute_tool 觸發 think-reflect 循環。"""
+        if len(content) < 50:
+            return False
+        if re.search(r'\{.*?\}|"name"|"arguments"', content):
+            return False
+        intro_starters = ["為了", "首先", "我將", "我需要", "我先", "讓我", "我是一個",
+                          "I will", "I need to", "I am", "Let me", "First,",
+                          "作為一個", "作為一名", "我會從"]
+        for starter in intro_starters:
+            if content.strip().startswith(starter):
+                return True
+        return False
 
     def _route_after_reflect(self, state: AgentState) -> str:
         """After the reflect node: route back to ``agent`` for refinement or ``END``.
@@ -412,15 +448,17 @@ class AgentGraph:
             state: Current agent state.
 
         Returns:
-            str: ``"agent"`` or ``END``.
+            str: ``"agent"``, ``"planner"`` or ``END``.
         """
-        # 反思通過就結束，否則回 agent 重試（直到用完 max_steps）
         if state.finished:
             return END
         if state.max_steps <= 0:
             return END
-        # 重試多次仍不足 → 重新規劃
-        if state.plan and state.max_steps <= 20:
+        # 失敗 3 次以上，強制結束（避免 think-reflect 無限循環）
+        if state.reflect_failures >= 3:
+            return END
+        # 失敗 2 次且已有計畫 → 重新規劃（不一定有用，但比繼續重試好）
+        if state.plan and state.reflect_failures >= 2:
             return "planner"
         return "agent"
 
@@ -493,7 +531,7 @@ class AgentGraph:
         if plan_span:
             plan_span.end(output={"plan": steps})
 
-        return {"plan": steps, "plan_index": 0}
+        return self._build_state_update(state,{"plan": steps, "plan_index": 0})
 
     def _format_plan_section(self, plan: list[str], plan_index: int) -> str:
         """Build the plan section string with dynamic markers for the system prompt.
@@ -568,6 +606,7 @@ class AgentGraph:
                 }],
                 "answer": "",
                 "finished": False,
+                "reflect_failures": state.reflect_failures + 1,  # 累計失敗次數，用於中斷 think-reflect 循環
                 "max_steps": state.max_steps - 1,
                 "file_search_path": state.file_search_path,
             }
@@ -585,7 +624,7 @@ class AgentGraph:
                 question, candidate_answer, chunks_text,
             )
             if is_sufficient:
-                return {"answer": candidate_answer, "finished": True}
+                return self._build_state_update(state,{"answer": candidate_answer, "finished": True})
             content = f"INSUFFICIENT: {feedback}"
         else:
             # 傳統方式：用 LLM 自身做驗證，將問題、答案、參考資料丟給 LLM 判斷
@@ -598,27 +637,70 @@ class AgentGraph:
             result = await self.llm.generate(
                 [{"role": "system", "content": prompt}],
                 temperature=0.0,
-                max_tokens=200,
+                max_tokens=512,
             )
+            self._debug_log("reflect_result", {}, result)
             content = result.get("content", "")
             if reflect_span:
                 reflect_span.end(output={"verdict": "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"})
 
-        # 檢查 LLM 是否認為答案足夠（只取前 60 字元，忽略後面可能有的解釋）
-        if "SUFFICIENT" in content.upper()[:60]:
+
+        # with open("/Users/kehwaweng/Documents/agentic_rag/tmp/log.txt","a+") as f:
+        #     from datetime import datetime
+        #     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        #     print(f"{now}\n{content}\n{result}",file=f)
+
+
+        def _parse_dimension(text: str, label: str) -> str | None:
+            m = re.search(rf"^{label}:\s*(\S+)", text, re.MULTILINE)
+            return m.group(1).upper() if m else None
+
+        correctness = _parse_dimension(content, "CORRECTNESS")
+        completeness = _parse_dimension(content, "COMPLETENESS")
+        specificity = _parse_dimension(content, "SPECIFICITY")
+        safety = _parse_dimension(content, "SAFETY")
+        verdict = _parse_dimension(content, "VERDICT")
+        feedback = ""
+
+        # 萃取 FEEDBACK 內容
+        m = re.search(r"^FEEDBACK:\s*(.*)", content, re.MULTILINE | re.DOTALL)
+        if m:
+            feedback = m.group(1).strip()
+
+        # 決定 verdict（若 VERDICT 行不存在，fallback 回傳統檢查）
+        if not verdict:
+            verdict = "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"
+
+        # 如果有任一維度不及格 → INSUFFICIENT
+        if correctness == "NO" or completeness == "INCOMPLETE" or specificity == "VAGUE" or safety == "UNSAFE":
+            verdict = "INSUFFICIENT"
+            if not feedback:
+                failed = []
+                if correctness == "NO": failed.append("does not address the question")
+                if completeness == "INCOMPLETE": failed.append("missing requested items")
+                if specificity == "VAGUE": failed.append("lacks concrete details")
+                if safety == "UNSAFE": failed.append("contains unsafe content")
+                feedback = "; ".join(failed)
+        else:
+            # 如果所有維度都及格 → SUFFICIENT
+            verdict = "SUFFICIENT"
             return {"answer": candidate_answer, "finished": True, "file_search_path": state.file_search_path}
 
-        # 解析 INSUFFICIENT 後的具體 feedback
-        feedback = content
-        for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
-            idx = feedback.upper().find(prefix.upper())
-            if idx >= 0:
-                # 去除前綴關鍵字，只保留具體原因
-                feedback = feedback[idx + len(prefix):].strip()
-                break
-        # feedback 太短或空白代表 LLM 給的內容無意義，用預設訊息代替
-        if not feedback or len(feedback) < 10:
-            feedback = f"the answer did not fully address: {question}"
+        # # 檢查 LLM 是否認為答案足夠（只取前 60 字元，忽略後面可能有的解釋）
+        # if "SUFFICIENT" in content.upper()[:60]:
+        #     return {"answer": candidate_answer, "finished": True, "file_search_path": state.file_search_path}
+
+        # # 解析 INSUFFICIENT 後的具體 feedback
+        # feedback = content
+        # for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
+        #     idx = feedback.upper().find(prefix.upper())
+        #     if idx >= 0:
+        #         # 去除前綴關鍵字，只保留具體原因
+        #         feedback = feedback[idx + len(prefix):].strip()
+        #         break
+        # # feedback 太短或空白代表 LLM 給的內容無意義，用預設訊息代替
+        # if not feedback or len(feedback) < 10:
+        #     feedback = f"the answer did not fully address: {question}"
 
         # 把 feedback 寫入訊息列表，讓 agent 能在下一輪看到並據此改進
         new_messages = list(state.messages)
@@ -636,6 +718,7 @@ class AgentGraph:
             "messages": new_messages,
             "answer": "",
             "finished": False,
+            "reflect_failures": state.reflect_failures + 1,  # 累計失敗次數，用於中斷 think-reflect 循環
             "max_steps": state.max_steps - 1,
             "file_search_path": state.file_search_path,
         }
@@ -722,6 +805,8 @@ class AgentGraph:
 
         new_messages = list(state.messages)
         updated_chunks = list(state.retrieved_chunks)
+        file_search_path = state.file_search_path
+        input_queue = list(state.input_queue)
 
         # 逐一執行 message 中的所有 tool_calls
         for tc in tool_calls:
@@ -752,7 +837,7 @@ class AgentGraph:
             if name == "submit_answer":
                 result = {"answer": arguments.get("answer", ""), "finished": True}
                 self._debug_log("execute_tool", {}, result)
-                return result
+                return self._build_state_update(state,result)
 
             # 權限檢查：如果 web_search 被禁用則跳過
             if name == "web_search" and not state.allow_web_search:
@@ -791,7 +876,7 @@ class AgentGraph:
             if name == "ask_user" and self.on_ask_user:
                 output = await self.on_ask_user(arguments.get("question", ""))
             else:
-                output = await self.tools.execute(name, arguments, file_search_path=state.file_search_path)
+                output = await self.tools.execute(name, arguments, file_search_path=file_search_path)
 
             # 結束 Langfuse span
             if tool_span:
@@ -799,8 +884,8 @@ class AgentGraph:
 
             # 動態更新工作路徑
             if name == "set_base_path" and not output.startswith("Error"):
-                state.file_search_path = str(Path(arguments["path"]).resolve())
-                self._debug_log("execute_tool", {"action": "path_updated"}, {"new_path": state.file_search_path})
+                file_search_path = str(Path(arguments["path"]).resolve())
+                self._debug_log("execute_tool", {"action": "path_updated"}, {"new_path": file_search_path})
 
             # 動態更新任務隊列
             if name == "add_to_queue":
@@ -809,7 +894,7 @@ class AgentGraph:
                     task = arguments.get("task")
                     if isinstance(task, str) and task.strip():
                         state.input_queue.append(task)
-                        self._debug_log("execute_tool", {"action": "queue_updated"}, {"queue": state.input_queue})
+                        self._debug_log("execute_tool", {"action": "queue_updated"}, {"queue": input_queue})
 
             new_messages.append({
                 "role": "tool",
@@ -824,17 +909,13 @@ class AgentGraph:
                     if chunk not in updated_chunks:
                         updated_chunks.append(chunk)
 
-        result = {
+        return self._build_state_update(state, {
             "messages": new_messages,
             "retrieved_chunks": updated_chunks,
             "max_steps": state.max_steps - 1,
-            "file_search_path": state.file_search_path,
-            "input_queue": state.input_queue,
-        }
-        # 顯式更新 state 物件，確保後續節點可取得
-        state.file_search_path = state.file_search_path
-        state.input_queue = state.input_queue
-        return result
+            "file_search_path": file_search_path,
+            "input_queue": input_queue,
+        })
 
     def _chunks_from_output(self, output: str) -> list:
         """Parse the formatted retrieve output back into Chunk objects.
@@ -914,6 +995,8 @@ class AgentGraph:
                     "messages": existing_messages + [{"role": "user", "content": question}],
                     "plan": [],
                     "plan_index": 0,
+                    "reflect_failures": 0,  # 重置失敗次數，避免 carry over 到下一輪
+                    "allow_web_search": allow_web_search,
                 }
                 if file_search_path is not None:
                     update_data["file_search_path"] = file_search_path
@@ -990,4 +1073,7 @@ class AgentGraph:
         m = re.search(r'submit_answer\s*:\s*answer\s*=\s*(.*)', text, re.DOTALL | re.IGNORECASE)
         if m:
             return m.group(1).strip()
+        # 3. 如果答案包含 raw tool call 語法（<|tool_call|> 或 {"tool_call"），表示 agent 未完成，回退為空
+        if re.search(r'<\|tool_call\||\{\s*"tool_call"', text):
+            return ""
         return text

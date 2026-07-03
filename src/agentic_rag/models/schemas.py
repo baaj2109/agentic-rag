@@ -43,3 +43,4 @@ class AgentState(BaseModel):
     input_queue: list[str] = Field(default_factory=list)
     plan: list[str] = Field(default_factory=list)
     plan_index: int = 0
+    reflect_failures: int = 0
