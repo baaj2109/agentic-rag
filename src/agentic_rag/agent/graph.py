@@ -676,10 +676,14 @@ class AgentGraph:
             verdict = "INSUFFICIENT"
             if not feedback:
                 failed = []
-                if correctness == "NO": failed.append("does not address the question")
-                if completeness == "INCOMPLETE": failed.append("missing requested items")
-                if specificity == "VAGUE": failed.append("lacks concrete details")
-                if safety == "UNSAFE": failed.append("contains unsafe content")
+                if correctness == "NO":
+                    failed.append("does not address the question")
+                if completeness == "INCOMPLETE":
+                    failed.append("missing requested items")
+                if specificity == "VAGUE":
+                    failed.append("lacks concrete details")
+                if safety == "UNSAFE":
+                    failed.append("contains unsafe content")
                 feedback = "; ".join(failed)
         else:
             # 如果所有維度都及格 → SUFFICIENT
