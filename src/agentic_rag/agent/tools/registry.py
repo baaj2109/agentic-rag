@@ -194,7 +194,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "ask_user",
-                    "description": "Ask the user a question to get permission, clarification, or missing information. Use this before performing sensitive operations like switching project directories. Can provide a list of options for the user to select.",
+                    "description": "Ask the user a question to get permission, clarification, or missing information. Use this before performing sensitive operations like switching project directories. When asking for path-switching permission, also pass the target directory as the `path` parameter. Can provide a list of options for the user to select.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -210,6 +210,10 @@ class ToolRegistry:
                             "allow_other": {
                                 "type": "boolean",
                                 "description": "Whether to allow the user to input a custom response if options are provided.",
+                            },
+                            "path": {
+                                "type": "string",
+                                "description": "When asking for permission to switch directories, pass the target absolute path here.",
                             },
                         },
                         "required": ["question"],

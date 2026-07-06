@@ -36,8 +36,8 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path
     Returns:
         File contents as a string, with a continuation hint if truncated.
     """
-    root = Path(base_path or settings.file_search_path).resolve()
-    file_path = Path(path)
+    root = Path(base_path or settings.file_search_path).expanduser().resolve()
+    file_path = Path(path).expanduser()
     if not file_path.is_absolute():
         # 相對路徑：相對於 file_search_base_path 來解析
         file_path = (root / path).resolve()

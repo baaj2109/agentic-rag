@@ -27,8 +27,8 @@ async def markitdown(path: str, base_path: str | None = None) -> str:
         Path to the converted markdown file followed by a content preview,
         or an error message.
     """
-    root = Path(base_path or settings.file_search_path).resolve()
-    file_path = Path(path)
+    root = Path(base_path or settings.file_search_path).expanduser().resolve()
+    file_path = Path(path).expanduser()
     if not file_path.is_absolute():
         file_path = (root / path).resolve()
     else:

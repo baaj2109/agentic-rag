@@ -44,3 +44,4 @@ class AgentState(BaseModel):
     plan: list[str] = Field(default_factory=list)
     plan_index: int = 0
     reflect_failures: int = 0
+    path_confirmed_for: str | None = None

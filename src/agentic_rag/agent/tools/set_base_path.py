@@ -10,7 +10,7 @@ async def set_base_path(path: str) -> str:
     Returns:
         Confirmation message or error.
     """
-    p = Path(path).resolve()
+    p = Path(path).expanduser().resolve()
     if not p.exists():
         return f"Error: Directory '{path}' does not exist."
     if not p.is_dir():

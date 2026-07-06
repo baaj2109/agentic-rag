@@ -19,6 +19,37 @@ from agentic_rag.storage.vector_store import VectorStore
 from agentic_rag.tracing import get_tracer
 
 
+def _parse_reflect_json(content: str) -> dict | None:
+    """Try to extract a JSON object from LLM reflect output.
+
+    Tries (in order):
+      1. Top-level JSON object in the string (``{...}``).
+      2. JSON code fence (`````json...`````).
+    Returns parsed dict or *None*.
+    """
+    # Try finding a top-level JSON object anywhere in the string
+    m = re.search(r"\{[^{}]*\}", content, re.DOTALL)
+    if m:
+        candidate = m.group()
+        try:
+            parsed = json.loads(candidate)
+            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    # Try code-fenced block
+    m = re.search(r"```(?:json)?\s*\n(.*?)\n```", content, re.DOTALL)
+    if m:
+        try:
+            parsed = json.loads(m.group(1).strip())
+            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    return None
+
 
 class AgentGraph:
     """LangGraph-based Plan-and-Execute agent.
@@ -123,7 +154,8 @@ class AgentGraph:
         unknown = set(updates) - {
             "messages","answer","finished","max_steps","plan",
             "plan_index","reflect_failures","file_search_path",
-            "input_queue","retrieved_chunks","allow_web_search"
+            "input_queue","retrieved_chunks","allow_web_search",
+            "path_confirmed_for",
         }
         if unknown:
             self._debug_log("state_update", {}, {"unknown_fields": list(unknown)})
@@ -617,6 +649,7 @@ class AgentGraph:
             for i, c in enumerate(state.retrieved_chunks[-8:])
         )
 
+        reflect_span = None
         if settings.dspy_enabled:
             from agentic_rag.dspy_module import DSPyReflector
             reflector = DSPyReflector()
@@ -641,35 +674,40 @@ class AgentGraph:
             )
             self._debug_log("reflect_result", {}, result)
             content = result.get("content", "")
+
+        # --- JSON structured parsing (primary) ---
+        scores = _parse_reflect_json(content)
+        if scores:
+            correctness = scores.get("correctness", "").upper()
+            completeness = scores.get("completeness", "").upper()
+            specificity = scores.get("specificity", "").upper()
+            safety = scores.get("safety", "").upper()
+            verdict = scores.get("verdict", "").upper()
+            feedback = scores.get("feedback", "")
             if reflect_span:
-                reflect_span.end(output={"verdict": "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"})
+                reflect_span.end(output={"verdict": verdict, "mode": "json"})
+        else:
+            # --- Regex fallback ---
+            def _parse_dimension(text: str, label: str) -> str | None:
+                m = re.search(rf"^{label}:\s*(\S+)", text, re.MULTILINE)
+                return m.group(1).upper() if m else None
 
+            correctness = _parse_dimension(content, "CORRECTNESS")
+            completeness = _parse_dimension(content, "COMPLETENESS")
+            specificity = _parse_dimension(content, "SPECIFICITY")
+            safety = _parse_dimension(content, "SAFETY")
+            verdict = _parse_dimension(content, "VERDICT")
+            feedback = ""
 
-        # with open("/Users/kehwaweng/Documents/agentic_rag/tmp/log.txt","a+") as f:
-        #     from datetime import datetime
-        #     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        #     print(f"{now}\n{content}\n{result}",file=f)
+            m = re.search(r"^FEEDBACK:\s*(.*)", content, re.MULTILINE | re.DOTALL)
+            if m:
+                feedback = m.group(1).strip()
 
+            if not verdict:
+                verdict = "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"
 
-        def _parse_dimension(text: str, label: str) -> str | None:
-            m = re.search(rf"^{label}:\s*(\S+)", text, re.MULTILINE)
-            return m.group(1).upper() if m else None
-
-        correctness = _parse_dimension(content, "CORRECTNESS")
-        completeness = _parse_dimension(content, "COMPLETENESS")
-        specificity = _parse_dimension(content, "SPECIFICITY")
-        safety = _parse_dimension(content, "SAFETY")
-        verdict = _parse_dimension(content, "VERDICT")
-        feedback = ""
-
-        # 萃取 FEEDBACK 內容
-        m = re.search(r"^FEEDBACK:\s*(.*)", content, re.MULTILINE | re.DOTALL)
-        if m:
-            feedback = m.group(1).strip()
-
-        # 決定 verdict（若 VERDICT 行不存在，fallback 回傳統檢查）
-        if not verdict:
-            verdict = "SUFFICIENT" if "SUFFICIENT" in content.upper()[:60] else "INSUFFICIENT"
+            if reflect_span:
+                reflect_span.end(output={"verdict": verdict, "mode": "regex"})
 
         # 如果有任一維度不及格 → INSUFFICIENT
         if correctness == "NO" or completeness == "INCOMPLETE" or specificity == "VAGUE" or safety == "UNSAFE":
@@ -811,6 +849,7 @@ class AgentGraph:
         updated_chunks = list(state.retrieved_chunks)
         file_search_path = state.file_search_path
         input_queue = list(state.input_queue)
+        path_confirmed_for = state.path_confirmed_for
 
         # 逐一執行 message 中的所有 tool_calls
         for tc in tool_calls:
@@ -853,22 +892,20 @@ class AgentGraph:
                 })
                 continue
 
-            # 硬性安全柵欄：切換路徑前必須有 ask_user 紀錄
+            # 硬性安全柵欄：切換路徑前必須有 ask_user 對該路徑明確同意
             if name == "set_base_path":
-                # 檢查最後一次 user 提問之後，是否有呼叫過 ask_user
-                has_asked = False
-                for m in reversed(state.messages):
-                    if m.get("role") == "tool" and m.get("name") == "ask_user":
-                        has_asked = True
-                        break
-                    if m.get("role") == "user":
-                        break
+                target = str(Path(arguments.get("path", "")).expanduser().resolve())
+                confirmed = state.path_confirmed_for
 
-                if not has_asked:
+                if not confirmed or str(Path(confirmed).expanduser().resolve()) != target:
                     new_messages.append({
                         "role": "tool",
                         "tool_call_id": tc["id"],
-                        "content": f"Security Error: You cannot switch to '{arguments.get('path')}' without explicit user confirmation. You MUST call the `ask_user` tool first to ask for permission.",
+                        "content": (
+                            f"Security Error: You cannot switch to '{target}' without "
+                            f"explicit user confirmation. You MUST call the `ask_user` "
+                            f"tool first to ask for permission to switch to this specific directory."
+                        ),
                         "name": name,
                     })
                     continue
@@ -879,6 +916,10 @@ class AgentGraph:
             # 呼叫 ToolRegistry 執行具體工具邏輯
             if name == "ask_user" and self.on_ask_user:
                 output = await self.on_ask_user(arguments.get("question", ""))
+                # 從 ask_user 的 JSON arguments 中讀取 path 參數
+                p = arguments.get("path")
+                if p:
+                    path_confirmed_for = str(Path(p).expanduser().resolve())
             else:
                 output = await self.tools.execute(name, arguments, file_search_path=file_search_path)
 
@@ -888,17 +929,15 @@ class AgentGraph:
 
             # 動態更新工作路徑
             if name == "set_base_path" and not output.startswith("Error"):
-                file_search_path = str(Path(arguments["path"]).resolve())
+                file_search_path = str(Path(arguments["path"]).expanduser().resolve())
                 self._debug_log("execute_tool", {"action": "path_updated"}, {"new_path": file_search_path})
 
             # 動態更新任務隊列
-            if name == "add_to_queue":
-
-                if name == "add_to_queue" and not output.startswith("Error"):
-                    task = arguments.get("task")
-                    if isinstance(task, str) and task.strip():
-                        state.input_queue.append(task)
-                        self._debug_log("execute_tool", {"action": "queue_updated"}, {"queue": input_queue})
+            if name == "add_to_queue" and not output.startswith("Error"):
+                task = arguments.get("task")
+                if isinstance(task, str) and task.strip():
+                    input_queue.append(task)
+                    self._debug_log("execute_tool", {"action": "queue_updated"}, {"queue": input_queue})
 
             new_messages.append({
                 "role": "tool",
@@ -919,6 +958,7 @@ class AgentGraph:
             "max_steps": state.max_steps - 1,
             "file_search_path": file_search_path,
             "input_queue": input_queue,
+            "path_confirmed_for": path_confirmed_for,
         })
 
     def _chunks_from_output(self, output: str) -> list:
@@ -1001,6 +1041,7 @@ class AgentGraph:
                     "plan_index": 0,
                     "reflect_failures": 0,  # 重置失敗次數，避免 carry over 到下一輪
                     "allow_web_search": allow_web_search,
+                    "path_confirmed_for": None,  # 新 user message 清除之前的路徑確認
                 }
                 if file_search_path is not None:
                     update_data["file_search_path"] = file_search_path

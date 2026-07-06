@@ -21,8 +21,8 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
     Returns:
         Search summary with file-level match counts and context lines.
     """
-    root = Path(base_path or settings.file_search_path).resolve()
-    search_path = Path(base_path or settings.file_search_path)
+    root = Path(base_path or settings.file_search_path).expanduser().resolve()
+    search_path = Path(base_path or settings.file_search_path).expanduser()
     if not search_path.exists():
         return f"Search path '{search_path}' does not exist."
 

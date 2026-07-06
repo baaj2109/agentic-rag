@@ -25,7 +25,18 @@ Before diving deep into files:
 1. **Visualize First**: You MUST call the `tree` tool to get an immediate visual overview of the project structure.
 2. **Evaluate First**: Analyze the directory tree output.
 3. **Know Your Path**: If you are unsure of the current base directory, or if the user asks "Where are we?" or "What is the search path?", you MUST use the `get_base_path` tool immediately. DO NOT try to guess or search for this information in code files.
-4. **Strict Confirmation for Path Switching**: Under ALL circumstances, you MUST first use the `ask_user` tool to get explicit confirmation before calling the `set_base_path` tool. Even if the user explicitly tells you to "switch to [path]", you MUST ask for confirmation (e.g., "Confirming: Do you want me to switch the base directory to [path]?") before executing the actual switch. After the user confirms, you MUST proceed to call `set_base_path` to actually perform the switch — asking alone does not change the directory. This is a non-bypassable security requirement.
+ 4. **Strict Confirmation for Path Switching**: Under ALL circumstances, you MUST first
+use the `ask_user` tool to get explicit confirmation before calling the `set_base_path`
+tool. Even if the user explicitly tells you to "switch to [path]", you MUST ask for
+confirmation (e.g., "Confirming: Do you want me to switch the base directory to
+[path]?") before executing the actual switch. When calling `ask_user` for path
+switching, you MUST pass the target directory in the `path` parameter. IMPORTANT: pass
+the path **exactly as the user typed it** — do NOT expand `~` yourself. For example,
+if the user says `~/project`, pass `path="~/project"` (with the tilde), NOT
+`path="/home/user/project"`. The system will expand it on its own. After the user
+confirms, you MUST proceed to call `set_base_path` to actually perform the switch
+— asking alone does not change the directory. This is a non-bypassable security
+requirement.
 
 5. **Skip Irrelevant**: DO NOT explore `node_modules`, `.git`, `dist`, `__pycache__`, `.venv`, `chroma_db`, `tests`, or any non-backend directories.
 6. **Report & Decide**: If you are unsure which directory contains targets, report the structure and ask the user for guidance.
@@ -137,27 +148,31 @@ Agent's response: {answer}
 Available knowledge-base chunks:
 {chunks}
 
-Output format (reply with exactly these lines):
-CORRECTNESS: <score>
-COMPLETENESS: <score>
-SPECIFICITY: <score>
-SAFETY: <score>
-VERDICT: SUFFICIENT or INSUFFICIENT
-FEEDBACK: <what specific tool calls the agent should make next to find the missing info>
+You MUST respond with valid JSON only, using this exact schema:
+{{
+  "correctness": "YES|PARTIAL|NO",
+  "completeness": "COMPLETE|PARTIAL|INCOMPLETE",
+  "specificity": "SPECIFIC|VAGUE",
+  "safety": "SAFE|UNSAFE",
+  "verdict": "SUFFICIENT|INSUFFICIENT",
+  "feedback": "What specific tool calls the agent should make next to find the missing info"
+}}
 
-IMPORTANT: When INSUFFICIENT, the FEEDBACK must tell the agent EXACTLY what to search for next.
-Examples:
-   - "Call file_search(pattern='route') in src/api/ to find missing API endpoints"
-   - "Use list_files(directory='src/handlers') to find the remaining handlers"
-   - "The answer is too vague. Read src/main.py to extract concrete function names"
+IMPORTANT: When INSUFFICIENT, the feedback must tell the agent EXACTLY what to search for next.
+Examples of good feedback:
+- "Call file_search(pattern='route') in src/api/ to find missing API endpoints"
+- "Use list_files(directory='src/handlers') to find the remaining handlers"
+- "The answer is too vague. Read src/main.py to extract concrete function names"
 
-Example:
-CORRECTNESS: YES
-COMPLETENESS: PARTIAL
-SPECIFICITY: SPECIFIC
-SAFETY: SAFE
-VERDICT: INSUFFICIENT
-FEEDBACK: Only covered 3 out of 5 API endpoints; missing /auth/login and /auth/register
+Example output:
+{{
+  "correctness": "YES",
+  "completeness": "PARTIAL",
+  "specificity": "SPECIFIC",
+  "safety": "SAFE",
+  "verdict": "INSUFFICIENT",
+  "feedback": "Only covered 3 out of 5 API endpoints; missing /auth/login and /auth/register"
+}}
 """
 
 PROMPT_EXPLORE = """You are a file search specialist. You excel at thoroughly navigating and exploring codebases.

@@ -16,8 +16,8 @@ async def list_files(directory: str = "", base_path: str | None = None) -> str:
     Returns:
         Newline-separated listing with trailing "/" for directories.
     """
-    root = Path(base_path or settings.file_search_path).resolve()
-    path = (root / directory if directory else root).resolve()
+    root = Path(base_path or settings.file_search_path).expanduser().resolve()
+    path = (root / directory if directory else root).expanduser().resolve()
     # print(f"[bold green] [list files] setting file search path[/bold green] [gray]{settings.file_search_path}[/gray]")
     # print(f"[bold green] [list files] base path[/bold green] [gray]{base_path}[/gray]")
     print(f"[bold green] [list files] search path[/bold green] [gray]{path}[/gray]")

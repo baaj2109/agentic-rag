@@ -40,8 +40,8 @@ async def tree(directory: str = "", base_path: str | None = None) -> str:
     Returns:
         String representation of the directory tree.
     """
-    root = Path(base_path or settings.file_search_path).resolve()
-    path = (root / directory if directory else root).resolve()
+    root = Path(base_path or settings.file_search_path).expanduser().resolve()
+    path = (root / directory if directory else root).expanduser().resolve()
 
     if not str(path).startswith(str(root) + "/") and path != root:
         return f"Error: Directory is outside the current base search path ({root}). If you want to access this directory, please call `set_base_path(path='{path}')` first."
