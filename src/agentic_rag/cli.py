@@ -257,5 +257,76 @@ def graph():
     # console.print("[green]✓[/green] docs/agent_flow.svg")
 
 
+@app.command()
+def eval(
+    dataset: str = typer.Argument(..., help="Path to benchmark JSONL file"),
+    limit: int = typer.Option(0, "--limit", "-n", help="Limit number of queries to run"),
+    path: str | None = typer.Option(None, "--path", help="Directory path to search"),
+    output: str | None = typer.Option(None, "--output", "-o", help="Output JSON report path"),
+    category: str | None = typer.Option(None, "--category", "-c", help="Filter by category (code_exploration, semantic_search, math, mixed, edge_cases)"),
+    difficulty: str | None = typer.Option(None, "--difficulty", "-d", help="Filter by difficulty (basic, intermediate, advanced)"),
+):
+    """Run agent evaluation against a benchmark dataset."""
+    async def _run():
+        from agentic_rag.eval.runner import load_benchmark, run_benchmark
+        from agentic_rag.eval.judge import judge_answer
+        from agentic_rag.eval.reporter import print_report, export_report
+
+        items = load_benchmark(dataset)
+
+        if category:
+            items = [i for i in items if i.category == category]
+        if difficulty:
+            items = [i for i in items if i.difficulty == difficulty]
+        if limit > 0:
+            items = items[:limit]
+
+        if not items:
+            console.print("[yellow]No matching items found.[/yellow]")
+            return
+
+        console.print(f"[bold]Running eval on {len(items)} queries from {dataset}[/bold]")
+        if category:
+            console.print(f"  Category: {category}")
+        if difficulty:
+            console.print(f"  Difficulty: {difficulty}")
+        console.print()
+
+        results = await run_benchmark(items, file_search_path=path, verbose=True)
+
+        console.print()
+        console.print("[bold]Judging answers...[/bold]")
+        for r in results:
+            r.correctness_score, r.groundedness_score = await judge_answer(
+                r.question, r.answer, r.expected_answer_contains,
+            )
+
+        print_report(results)
+
+        if output:
+            export_report(results, output)
+            console.print(f"\n[green]Report saved to {output}[/green]")
+
+    asyncio.run(_run())
+
+
+@app.command()
+def eval_generate(
+    directory: str = typer.Argument(..., help="Target project directory to generate benchmarks for"),
+    output: str = typer.Option("benchmarks/generated.jsonl", "--output", "-o", help="Output JSONL path"),
+    per_category: int = typer.Option(10, "--per-category", "-p", help="Minimum QA pairs per category (5 categories total)"),
+):
+    """Generate benchmark QA pairs by scanning a project directory."""
+    async def _run():
+        from agentic_rag.eval.generator import generate_benchmark
+
+        total = per_category * 5
+        console.print(f"[bold]Scanning {directory}...[/bold]  (target: {total} QA pairs, {per_category} per category)")
+        items = await generate_benchmark(directory, output, per_category=per_category)
+        console.print(f"[green]Generated {len(items)} QA pairs → {output}[/green]")
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     app()

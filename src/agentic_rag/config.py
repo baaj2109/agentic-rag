@@ -47,7 +47,8 @@ class Settings(BaseSettings):
     postgres_uri: str = ""
 
     # === 檔案搜尋路徑（Agent 可在哪個目錄下找檔案） ===
-    file_search_path: str = "/Users/kehwaweng/Documents/ragflow"
+    # file_search_path: str = "/Users/kehwaweng/Documents/ragflow"
+    file_search_path: str = "/Users/kehwaweng/Documents/agentic_rag"
     file_search_glob: str = "**/*"
 
     # === DSPy 開關 ===
