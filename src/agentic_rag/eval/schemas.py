@@ -49,7 +49,7 @@ class EvalResult(BaseModel):
         finished: Whether the agent reached a terminal state.
         tool_calls: Chronological list of all tool invocations.
         reflect_failures: How many times the reflect node rejected the answer.
-        total_iterations: Total agent loop iterations consumed.
+        total_iterations: Number of agent loop iterations consumed (initial 30 minus remaining_steps).
         latency_ms: Wall-clock time for the entire query.
         correctness_score: LLM-as-judge score for answer correctness (1-5).
         groundedness_score: LLM-as-judge score for answer specificity (1-5).

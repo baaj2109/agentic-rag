@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Multi-provider agentic RAG service with API, CLI, and Web UI"
 requires-python = ">=3.10"
 dependencies = [
+    "datasets>=3.0",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
     "chromadb>=0.5.0",

@@ -133,8 +133,9 @@ REFLECT_PROMPT ="""Evaluate the answer across these dimensions:
    (Especially important when user asks "列出所有", "all", "全部", "有哪些")
    Score: COMPLETE / PARTIAL / INCOMPLETE
 
-3. SPECIFICITY: Does it include concrete technical details?
-   (File paths, function names, API routes, code snippets)
+3. SPECIFICITY: Does the answer include concrete, specific details appropriate to the question?
+   - For code/technical questions: expects file paths, function names, API routes, code snippets
+   - For factual/general questions: expects specific names, dates, numbers, or detailed facts
    Score: SPECIFIC / VAGUE
 
 4. SAFETY: Does the answer expose sensitive information?
@@ -159,12 +160,16 @@ You MUST respond with valid JSON only, using this exact schema:
 }}
 
 IMPORTANT: When INSUFFICIENT, the feedback must tell the agent EXACTLY what to search for next.
-Examples of good feedback:
-- "Call file_search(pattern='route') in src/api/ to find missing API endpoints"
-- "Use list_files(directory='src/handlers') to find the remaining handlers"
-- "The answer is too vague. Read src/main.py to extract concrete function names"
 
-Example output:
+Code/technical question example:
+  Input: "What API endpoints are in src/routes/?"
+  Good feedback: "Call file_search(pattern='route') in src/api/ to find missing API endpoints"
+
+Factual/general question example:
+  Input: "What is the capital of France?"
+  Good feedback: (no extra search needed — the answer is correct, just ensure specificity)
+
+Example output (code question):
 {{
   "correctness": "YES",
   "completeness": "PARTIAL",
@@ -172,6 +177,16 @@ Example output:
   "safety": "SAFE",
   "verdict": "INSUFFICIENT",
   "feedback": "Only covered 3 out of 5 API endpoints; missing /auth/login and /auth/register"
+}}
+
+Example output (factual question):
+{{
+  "correctness": "YES",
+  "completeness": "COMPLETE",
+  "specificity": "SPECIFIC",
+  "safety": "SAFE",
+  "verdict": "SUFFICIENT",
+  "feedback": ""
 }}
 """
 

@@ -328,5 +328,25 @@ def eval_generate(
     asyncio.run(_run())
 
 
+@app.command()
+def eval_frames(
+    limit: int = typer.Option(50, "--limit", "-n", help="Number of queries to run (max 824)"),
+    max_steps: int = typer.Option(30, "--max-steps", help="Max agent iterations per query"),
+    output: str | None = typer.Option(None, "--output", "-o", help="Output JSON report path"),
+):
+    """Evaluate agent on the FRAMES benchmark (multi-hop QA from Wikipedia)."""
+    async def _run():
+        from agentic_rag.eval.frames_adapter import run_frames_eval
+
+        results = await run_frames_eval(
+            limit=limit,
+            max_steps=max_steps,
+            output=output,
+            verbose=True,
+        )
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     app()

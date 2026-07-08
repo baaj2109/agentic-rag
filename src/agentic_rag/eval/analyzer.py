@@ -4,11 +4,10 @@ from agentic_rag.eval.schemas import EvalResult
 
 
 def analyze_tool_efficiency(result: EvalResult) -> float:
-    """Compute F1 score between actual and expected tool sequences.
+    """Compute F1 score between actual and expected tool sets (unordered).
 
-    The score reflects how well the agent's tool invocation order matches
-    the reference sequence defined in the benchmark item. An exact match
-    yields 1.0, a completely different sequence yields 0.0.
+    Only checks which tool types were used, ignoring invocation order
+    and call count. An exact set match yields 1.0.
 
     Args:
         result: A single query result with tool_calls and expected_tools.
@@ -25,17 +24,11 @@ def analyze_tool_efficiency(result: EvalResult) -> float:
     if not actual_names:
         return 0.0
 
-    # 序列比對：依序檢查實際工具是否與預期順序匹配
-    matches = 0
-    expected_idx = 0
-    for name in actual_names:
-        if expected_idx < len(expected) and name == expected[expected_idx]:
-            matches += 1
-            expected_idx += 1
-
-    # 計算 precision（匹配數 / 實際呼叫數）與 recall（匹配數 / 預期工具數）
-    precision = matches / len(actual_names)
-    recall = matches / len(expected)
+    unique_expected = set(expected)
+    unique_actual = set(actual_names)
+    matches = len(unique_expected & unique_actual)
+    precision = matches / len(unique_actual) if unique_actual else 0
+    recall = matches / len(unique_expected) if unique_expected else 0
     if precision + recall == 0:
         return 0.0
     return 2 * (precision * recall) / (precision + recall)

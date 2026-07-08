@@ -96,7 +96,7 @@ async def run_single(
         finished=state.finished,
         tool_calls=tool_calls,
         reflect_failures=state.reflect_failures,
-        total_iterations=state.max_steps,
+        total_iterations=max(0, 30 - state.remaining_steps),  # consumed steps
         latency_ms=elapsed,
         expected_tools=item.expected_tools,
         expected_answer_contains=item.expected_answer_contains,

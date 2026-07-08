@@ -152,7 +152,7 @@ class AgentGraph:
         return AgentGraph._checkpointer
     def _build_state_update(self, state: AgentState, updates: dict) -> dict:
         unknown = set(updates) - {
-            "messages","answer","finished","max_steps","plan",
+            "messages","answer","finished","remaining_steps","plan",
             "plan_index","reflect_failures","file_search_path",
             "input_queue","retrieved_chunks","allow_web_search",
             "path_confirmed_for",
@@ -270,14 +270,14 @@ class AgentGraph:
         self._debug_log("agent_node", {
             "question": state.question,
             "rewritten_question": state.rewritten_question or "(not used)",
-            "max_steps": state.max_steps,
+            "remaining_steps": state.remaining_steps,
             "finished": state.finished,
             "answer": state.answer,
             "msg_count": len(state.messages),
             "last_msg_role": state.messages[-1].get("role") if state.messages else None,
         }, {})
         # 步數用盡時強制結束
-        if state.max_steps <= 0:
+        if state.remaining_steps <= 0:
             return self._build_state_update(state,{"messages": list(state.messages) + [{
                 "role": "assistant",
                 "content": "I have exhausted my available steps without finding a sufficient answer. Please rephrase your question or try a different approach.",
@@ -431,7 +431,7 @@ class AgentGraph:
         """
         if state.finished:
             return END
-        if state.max_steps <= 0:
+        if state.remaining_steps <= 0:
             return END
 
         last = state.messages[-1] if state.messages else {}
@@ -484,7 +484,7 @@ class AgentGraph:
         """
         if state.finished:
             return END
-        if state.max_steps <= 0:
+        if state.remaining_steps <= 0:
             return END
         # 失敗 3 次以上，強制結束（避免 think-reflect 無限循環）
         if state.reflect_failures >= 3:
@@ -639,9 +639,19 @@ class AgentGraph:
                 "answer": "",
                 "finished": False,
                 "reflect_failures": state.reflect_failures + 1,  # 累計失敗次數，用於中斷 think-reflect 循環
-                "max_steps": state.max_steps - 1,
+                "remaining_steps": state.remaining_steps - 1,
                 "file_search_path": state.file_search_path,
             }
+
+        # 如果 agent 沒檢索過任何 chunks，表示答案純靠初始 context，
+        # 沒有參考資料可驗證，直接接受（避免 reflect 因空 chunks 而無限期重試）
+        if not state.retrieved_chunks:
+            return self._build_state_update(state, {
+                "answer": candidate_answer,
+                "finished": True,
+                "reflect_failures": state.reflect_failures,
+                "remaining_steps": state.remaining_steps,
+            })
 
         # 整理最近檢索到的知識庫片段作為反思的參考依據
         chunks_text = "\n\n".join(
@@ -761,7 +771,7 @@ class AgentGraph:
             "answer": "",
             "finished": False,
             "reflect_failures": state.reflect_failures + 1,  # 累計失敗次數，用於中斷 think-reflect 循環
-            "max_steps": state.max_steps - 1,
+            "remaining_steps": state.remaining_steps - 1,
             "file_search_path": state.file_search_path,
         }
 
@@ -855,7 +865,7 @@ class AgentGraph:
         for tc in tool_calls:
             fn = tc["function"]
             name = fn["name"]
-            self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "max_steps": state.max_steps}, {})
+            self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "remaining_steps": state.remaining_steps}, {})
 
             try:
                 raw_args = fn.get("arguments", "{}")
@@ -955,7 +965,7 @@ class AgentGraph:
         return self._build_state_update(state, {
             "messages": new_messages,
             "retrieved_chunks": updated_chunks,
-            "max_steps": state.max_steps - 1,
+            "remaining_steps": state.remaining_steps - 1,
             "file_search_path": file_search_path,
             "input_queue": input_queue,
             "path_confirmed_for": path_confirmed_for,
@@ -981,7 +991,7 @@ class AgentGraph:
                 chunks.append(Chunk(content=block[:500], metadata={}))
         return chunks
 
-    async def query(self, question: str, thread_id: str = "default", allow_web_search: bool = True, file_search_path: str | None = None) -> AgentState:
+    async def query(self, question: str, thread_id: str = "default", allow_web_search: bool = True, file_search_path: str | None = None, initial_context: str | None = None) -> AgentState:
         """Execute a full agentic RAG query loop.
 
         Args:
@@ -989,11 +999,12 @@ class AgentGraph:
             thread_id: Unique identifier for the conversation thread.
             allow_web_search: Whether the agent is permitted to use the web_search tool.
             file_search_path: Optional base path override for file tools.
+            initial_context: Optional extra context injected into the user message before the question.
 
         Returns:
             AgentState: The final state of the agent after completion or exhaustion.
         """
-        metadata = {"thread_id": thread_id, "allow_web_search": allow_web_search, "file_search_path": file_search_path}
+        metadata = {"thread_id": thread_id, "allow_web_search": allow_web_search, "file_search_path": file_search_path, "initial_context": bool(initial_context)}
         self._current_trace = self._tracer.start_trace(
             "agent_query",
             input=question,
@@ -1026,6 +1037,8 @@ class AgentGraph:
                 await self.on_status("Rewriting question...")
 
             rewritten = await rewrite_question(question, history=history_text, llm=self.llm)
+            if initial_context:
+                rewritten = f"Here are the relevant Wikipedia articles:\n\n{initial_context}\n\nBased on the articles above, answer: {rewritten}"
 
             if resume:
                 # 使用原子化 update_state 更新狀態，防止併發競爭
@@ -1035,7 +1048,7 @@ class AgentGraph:
                     "rewritten_question": rewritten,
                     "answer": "",
                     "finished": False,
-                    "max_steps": 30,
+                    "remaining_steps": 30,
                     "messages": existing_messages + [{"role": "user", "content": question}],
                     "plan": [],
                     "plan_index": 0,
