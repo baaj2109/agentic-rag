@@ -45,7 +45,14 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path
         file_path = file_path.resolve()
 
     # 安全檢查：確保檔案在允許的搜尋路徑內
-    if not str(file_path).startswith(str(root) + "/") and file_path != root:
+    temp_root = settings.temp_folder.resolve()
+    allowed = (
+        str(file_path).startswith(str(root) + "/")
+        or file_path == root
+        or str(file_path).startswith(str(temp_root) + "/")
+        or file_path == temp_root
+    )
+    if not allowed:
         return f"Error: File '{path}' is outside the current base search path ({root}). If you want to access this file, please call `set_base_path(path='{file_path.parent}')` first."
 
     if not file_path.exists():
