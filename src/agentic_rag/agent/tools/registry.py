@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentic_rag.agent.tools import calculator, list_files, markitdown, read_file, web_search, tree, set_base_path, get_base_path, ask_user, add_to_queue
+from agentic_rag.agent.tools import calculator, decompose, list_files, markitdown, read_file, web_search, tree, set_base_path, get_base_path, ask_user, add_to_queue
 
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
@@ -38,6 +38,7 @@ class ToolRegistry:
             "ask_user": self.ask_user,
             "add_to_queue": self.add_to_queue,
             "markitdown": self.markitdown,
+            "decompose": self.decompose,
         }
 
     def get_definitions(self) -> list[dict]:
@@ -151,6 +152,23 @@ class ToolRegistry:
             #         },
             #     },
             # },
+            {
+                "type": "function",
+                "function": {
+                    "name": "decompose",
+                    "description": "Break a multi-hop question into independent sub-questions, answer each with a dedicated mini-agent, and return all results. Use this when the question requires multiple separate facts (e.g. 'find X and Y, then combine'). Each sub-question gets its own isolated agent — no cross-contamination, no confusion. Pass sub-questions as a JSON array of strings or one per line.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "questions": {
+                                "type": "string",
+                                "description": "JSON array of sub-question strings, e.g. [\"What is the 15th first lady's mother's first name?\", \"What is Garfield's mother's maiden name?\"]",
+                            },
+                        },
+                        "required": ["questions"],
+                    },
+                },
+            },
             {
                 "type": "function",
                 "function": {
@@ -310,6 +328,8 @@ class ToolRegistry:
         # Inject file_search_path for relevant tools
         if name in ("list_files", "read_file", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path
+        if name == "decompose":
+            arguments["file_search_path"] = file_search_path
 
         try:
             return await fn(**arguments)
@@ -329,3 +349,4 @@ ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve
 ToolRegistry.file_search = staticmethod(_file_search.file_search)
 ToolRegistry.markitdown = staticmethod(markitdown.markitdown)
+ToolRegistry.decompose = staticmethod(decompose.decompose)

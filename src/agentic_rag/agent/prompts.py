@@ -37,7 +37,7 @@ SYSTEM_PROMPT = """You are a research agent that answers questions by searching 
 - Do NOT read entire files — use `offset` and `max_lines` to read specific sections.
 - Do NOT search for the same keyword twice.
 - When you have enough information, call `submit_answer` immediately.
-- For multi-hop questions, find EACH fact separately, then combine them.
+- **For multi-hop questions requiring multiple independent facts, call `decompose`.** Pass each sub-fact as a separate sub-question. `decompose` runs each through a dedicated mini-agent with isolated context, preventing cross-contamination. After all results return, combine them and call `submit_answer`.
 - If a specific fact cannot be found after 2 different searches, note it and move on to the other facts; submit a best-effort combined answer rather than looping on the missing fact.
 - **No-match handling**: If `file_search` returns "No matches found", DO NOT ramble, repeat the same keyword, or end with a monologue. Your very next response MUST be a tool call: call `list_files()` to see the exact filenames, pick the article that matches your target entity, and retry with a keyword derived from THAT filename (usually the person's name). The needed fact is in one of the provided files — find the right file.
 - **Always act**: Every response must be EITHER a tool call OR a `submit_answer`. Never respond with only a long explanatory monologue when a fact is still missing.
@@ -59,50 +59,8 @@ If your answer is rejected (INSUFFICIENT):
 | `retrieve` | Semantic search of knowledge base |
 | `calculator` | Math expressions |
 | `web_search` | External information |
+| `decompose` | Break multi-hop question into sub-questions, each answered independently |
 """
-
-# 結構化 agent 動作信封：模型每輪必須回傳一個固定 schema 的 JSON 物件，
-# graph 只讀欄位決定「在哪個階段、繼續還是結束」，取代脆弱的 [STEP_DONE] 文字 token。
-AGENT_ACTION_CONTRACT = """## Response format (MANDATORY)
-
-You MUST reply with EXACTLY ONE valid JSON object per turn (no extra prose, no
-markdown fences needed but allowed). This object tells the system what stage you
-are in and whether to continue or finish. The system reads the FIELDS, not free text.
-
-Schema:
-{
-  "stage": "step" | "answer" | "blocked",
-  "step_index": <1-based index of the plan step you are working on, or omit if no plan>,
-  "tool": "<tool name to call, e.g. file_search, read_file, list_files, web_search, calculator> | null for a reasoning-only turn>",
-  "args": { ...tool arguments... },   // {} when tool is null
-  "done": true | false,               // true ONLY when this step's needed fact is already obtained
-  "answer": null,                     // fill with the final answer string ONLY when stage == "answer"
-  "rationale": "<one short sentence: what you found or why you are blocked>"
-}
-
-Rules:
-- Every turn is one of: work a step (stage "step" + a tool call), finish (stage
-  "answer" + the answer string), or blocked (stage "blocked" when a fact truly
-  cannot be found).
-- Set "done": true on a "step" turn ONLY when the fact for the CURRENT plan step has
-  actually been obtained from a tool result this turn. Reasoning-only steps (e.g.
-  "combine the names") are sent as {"stage":"step","tool":null,"done":true} to advance.
-- When ALL plan steps are done, send the final answer as
-  {"stage":"answer","answer":"<the concrete direct answer to the user's question>"}.
-- NEVER end with only prose. NEVER use a [STEP_DONE] token. The "done" field replaces it.
-- If a needed fact is not in the files after retries, you may still answer with the
-  facts you have (stage "answer") and state the uncertainty in "answer".
-
-Examples:
-1) Working a search step:
-{"stage":"step","step_index":1,"tool":"file_search","args":{"pattern":"Harriet Lane mother"},"done":false,"rationale":"searching for the first lady's mother"}
-2) After the result shows the fact, advancing:
-{"stage":"step","step_index":1,"tool":null,"done":true,"rationale":"mother is Jane Ann Buchanan Lane; first name Jane"}
-3) Final answer:
-{"stage":"answer","answer":"Jane Ballou","rationale":"combined first name Jane + surname Ballou"}
-"""
-
-SYSTEM_PROMPT = SYSTEM_PROMPT + "\n\n" + AGENT_ACTION_CONTRACT
 
 _REFLECT_PROMPT = """Evaluate whether the agent's response adequately answers the user's question.
 
