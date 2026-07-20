@@ -241,6 +241,7 @@ Only use individual steps when the question is:
     - "15th first lady" → 15th president (James Buchanan) → first lady = **Harriet Lane**.
     - "second assassinated president" → **James A. Garfield**.
 6. **Time-anchored references**: Resolve anchor to specific time before searching.
+7. **CRITICAL: Never guess or pre-write the answer in the plan.** Do not include an assumed answer like "final answer is X". The plan must only describe the steps, never the expected values of facts you haven't searched for yet.
 
 Question: {question}
 
