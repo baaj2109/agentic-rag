@@ -177,6 +177,10 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
                                 status.stop()
                                 console.print(f"\n[bold magenta]{msg}[/bold magenta]")
                                 status.start()
+                            elif "[" in msg and ("[/" in msg or "]" in msg):
+                                status.stop()
+                                console.print(f"  {msg}")
+                                status.start()
                             else:
                                 status.update(f"[bold green]{msg}")
                         graph.on_status = handle_status

@@ -219,18 +219,28 @@ PLANNER_PROMPT = """You are a search-planning agent for multi-hop questions answ
 
 Available tools: list_files, read_file, file_search, tree, retrieve, web_search, calculator, ask_user, decompose.
 
-Rules:
-0. **Greeting detection**: If the question is just a greeting (hi, hello, 你好, etc.) with no actual request, output a single step: "1. Reply with a brief greeting."
-1. **For multi-hop questions requiring INDEPENDENT facts, prefer `decompose`.** Call decompose with each sub-fact as a separate sub-question. decompose runs each through a dedicated mini-agent with isolated context — no cross-contamination.
-2. If the question is single-hop or the sub-facts are NOT independent (one search depends on the previous), output a numbered plan of 1-4 steps. Each step must include what KEYWORD to search.
-3. Maximum 6 steps. Output as a numbered list, one step per line.
-4. The steps will be executed one at a time. For each step, you MUST start with file_search, then read only the relevant lines.
-5. **Path-switch requests — ONLY when explicitly requested**: Plan a directory switch ONLY IF the user's message is PRIMARILY a request to change the base directory.
-6. **Final step**: Call submit_answer with the final, concrete answer to the user's question (a name, date, number, or short phrase) — NOT a research summary.
-7. **Ordinal / first-lady / president references**: Resolve the ordinal to the concrete person BEFORE searching.
+## CRITICAL RULE: Use decompose for ANY multi-hop question
+
+If the question requires MULTIPLE separate facts that can be researched independently, your plan MUST be:
+  1. Call decompose with each sub-fact as a sub-question.
+  2. After decompose returns all answers, combine them and call submit_answer.
+
+Do NOT plan individual file_search calls for multi-hop questions. One decompose call is always better than 4-6 individual search steps.
+
+## When NOT to use decompose
+Only use individual steps when the question is:
+- Single-hop (one fact needed)
+- Dependent sub-facts (fact B requires knowing fact A first, e.g. "Who is X's mother?" where X is unknown)
+
+## Rules for individual steps (single-hop only)
+1. Maximum 3 steps. Output as a numbered list.
+2. Each step must include what KEYWORD to search.
+3. **Path-switch requests — ONLY when explicitly requested**.
+4. **Final step**: Call submit_answer with the concrete answer.
+5. **Ordinal references**: Resolve to concrete person BEFORE searching.
     - "15th first lady" → 15th president (James Buchanan) → first lady = **Harriet Lane**.
     - "second assassinated president" → **James A. Garfield**.
-8. **Time-anchored references**: If the question says "as of <date>" / "the last time <event>" / "before <date>" / "in <year>", FIRST resolve the anchor to a specific time, then search for THAT time — NOT the present.
+6. **Time-anchored references**: Resolve anchor to specific time before searching.
 
 Question: {question}
 

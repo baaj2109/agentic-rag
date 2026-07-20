@@ -17,14 +17,16 @@ class ToolRegistry:
     function definitions for the LLM.
     """
 
-    def __init__(self, vector_store: VectorStore | None = None):
+    def __init__(self, vector_store: VectorStore | None = None, on_status=None):
         """Initialize the registry with tools and their dependencies.
 
         Args:
             vector_store: Optional vector store instance. Defaults to a new VectorStore.
+            on_status: Optional status callback for progress display.
         """
         self.store = vector_store or VectorStore()
         self.embeddings = EmbeddingClient()
+        self._on_status = on_status
         self._tools: dict[str, Any] = {
             "retrieve": self.retrieve,
             "file_search": self.file_search,
@@ -325,11 +327,11 @@ class ToolRegistry:
         if not fn:
             return f"Error: unknown tool '{name}'"
 
-        # Inject file_search_path for relevant tools
         if name in ("list_files", "read_file", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path
         if name == "decompose":
             arguments["file_search_path"] = file_search_path
+            arguments["on_status"] = self._on_status
 
         try:
             return await fn(**arguments)

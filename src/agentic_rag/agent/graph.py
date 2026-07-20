@@ -77,12 +77,12 @@ class AgentGraph:
         # 初始化向量儲存、LLM 客戶端和工具註冊表
         self.store = VectorStore()
         self.llm = LLMClient()
-        self.tools = ToolRegistry(vector_store=self.store)
+        self.on_status = on_status
+        self.tools = ToolRegistry(vector_store=self.store, on_status=on_status)
         self.on_ask_user = on_ask_user
         self._graph = self._build_graph()
         self._tracer = get_tracer()
-        self._current_trace = None  # Langfuse trace for the current query
-        self.on_status = on_status
+        self._current_trace = None
         self.on_rewrite = on_rewrite
 
     def _debug_log(self, node: str, input_data, output_data):

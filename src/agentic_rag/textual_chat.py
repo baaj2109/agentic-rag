@@ -573,10 +573,16 @@ class TUI(App):
                 ctx = redirect_stdout(DebugStream(debug_log))
             else:
                 async def handle_status(msg: str):
-                    self._add_chat_message(
-                        Text(f"  {msg}", style="dim italic"),
-                        add_sep=False,
-                    )
+                    if "[" in msg and ("[/" in msg or "]" in msg):
+                        self._add_chat_message(
+                            Text.from_markup(f"  {msg}"),
+                            add_sep=False,
+                        )
+                    else:
+                        self._add_chat_message(
+                            Text(f"  {msg}", style="dim italic"),
+                            add_sep=False,
+                        )
                 self._graph.on_status = handle_status
                 ctx = self._nullcontext()
 

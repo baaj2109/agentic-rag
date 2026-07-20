@@ -1,21 +1,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from collections.abc import Awaitable, Callable
 
 from agentic_rag.agent.tools.registry import ToolRegistry
-from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
-
-SUB_AGENT_SYSTEM_PROMPT = """You are a focused fact-finding agent. You answer ONE specific question by searching local text files.
-
-Rules:
-1. Call `file_search` with the most specific entity keyword. For a person, search their name.
-2. `file_search` returns matching lines with line numbers and context — this usually contains the answer. Only use `read_file` if you need more context, and use the line number from `file_search` as `offset`.
-3. If `file_search` returns "No matches found", call `list_files()` to see available filenames, pick the one matching your entity, and search again.
-4. When you find the answer, call `submit_answer` with ONLY the requested fact (a name, date, number, or short phrase).
-5. NEVER answer from your own knowledge. Every fact must come from a tool result.
-6. Respond in English. Keep answers concise."""
 
 FINDER_SYSTEM_PROMPT = """You find ONE specific fact by searching local text files.
 
@@ -38,21 +27,35 @@ class SubAgent:
     No reflect, no plan, no structured envelope — just find the fact.
     """
 
-    def __init__(self, file_search_path: str | None = None):
+    def __init__(
+        self,
+        file_search_path: str | None = None,
+        on_status: Callable[[str], Awaitable[None]] | None = None,
+        label: str = "",
+    ):
         self.llm = LLMClient()
         self.tools = ToolRegistry()
         self.file_search_path = file_search_path
+        self.on_status = on_status
+        self.label = label
+
+    async def _status(self, msg: str):
+        if self.on_status:
+            prefix = f"[{self.label}] " if self.label else ""
+            await self.on_status(f"{prefix}{msg}")
 
     async def run(self, question: str, max_steps: int = 8) -> str:
         """Run a mini agent session to answer a single sub-question.
 
         Args:
-            question: The sub-question to answer (e.g. "What was Garfield's mother's maiden name?").
+            question: The sub-question to answer.
             max_steps: Maximum LLM calls before giving up.
 
         Returns:
             The answer string, or an error/empty message.
         """
+        await self._status(f"Starting: {question[:80]}...")
+
         messages: list[dict] = [
             {"role": "system", "content": FINDER_SYSTEM_PROMPT},
             {"role": "user", "content": question},
@@ -65,16 +68,15 @@ class SubAgent:
             tool_calls = result.get("tool_calls", [])
 
             if not tool_calls and content:
-                # No tool calls + has content = final answer
                 if "submit_answer" in content.lower():
-                    # Try to extract from submit_answer format
                     parsed = self._parse_submit_answer(content)
                     if parsed:
+                        await self._status(f"Answer: {parsed}")
                         return parsed
+                await self._status(f"Answer: {content[:100]}")
                 return content
 
             if not tool_calls:
-                # Empty response — nudge
                 messages.append({
                     "role": "user",
                     "content": "Call a tool (file_search, read_file, or list_files) to find the answer, then call submit_answer.",
@@ -98,8 +100,10 @@ class SubAgent:
 
                 if name == "submit_answer":
                     answer = arguments.get("answer", "") or content
+                    await self._status(f"Answer: {answer[:100]}")
                     return answer.strip()
 
+                await self._status(f"Calling {name}...")
                 output = await self.tools.execute(name, arguments, file_search_path=self.file_search_path)
                 tool_results.append({
                     "role": "tool",
@@ -110,13 +114,13 @@ class SubAgent:
 
             messages.extend(tool_results)
 
-        # Max steps exhausted — return last assistant content or empty
         last_content = messages[-3]["content"] if len(messages) >= 3 else ""
-        return last_content.strip() or "(no answer found within step limit)"
+        result = last_content.strip() or "(no answer found within step limit)"
+        await self._status(f"Exhausted steps: {result[:100]}")
+        return result
 
     @staticmethod
     def _parse_submit_answer(content: str) -> str | None:
-        """Extract answer text from a submit_answer tool call in prose."""
         m = __import__("re").search(r'"answer"\s*:\s*"([^"]*)"', content)
         if m:
             return m.group(1)
