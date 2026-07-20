@@ -33,7 +33,8 @@ def test_default_llm_model():
 
 def test_default_ollama_model():
     s = _fresh_settings()
-    assert s.ollama_model == "gemma4:12b-mlx"
+    # assert s.ollama_model == "gemma4:12b-mlx"
+    assert s.ollama_model == "qwen3:14b"
 
 
 def test_default_embedding():

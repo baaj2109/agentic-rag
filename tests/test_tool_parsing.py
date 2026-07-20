@@ -4,7 +4,8 @@ from agentic_rag.config import settings
 
 # Mock configuration for testing
 settings.llm_provider = "ollama"
-settings.ollama_model = "gemma4:12b-mlx"
+# settings.ollama_model = "gemma4:12b-mlx"
+settings.ollama_model = "qwen3:14b"
 
 def test_parse_json_tool_calls():
     client = LLMClient()

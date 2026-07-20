@@ -33,6 +33,7 @@ class AgentState(BaseModel):
 
     question: str
     rewritten_question: str = ""
+    task_question: str | None = None
     messages: list[dict] = Field(default_factory=list)
     retrieved_chunks: list[Chunk] = Field(default_factory=list)
     answer: str = ""
@@ -43,5 +44,11 @@ class AgentState(BaseModel):
     input_queue: list[str] = Field(default_factory=list)
     plan: list[str] = Field(default_factory=list)
     plan_index: int = 0
+    step_results: list[str] = Field(default_factory=list)
+    current_step_worked: bool = False
     reflect_failures: int = 0
+    awaiting_verification: bool = False
+    last_action: dict | None = None
     path_confirmed_for: str | None = None
+    blocked_base_path: str | None = None
+    candidate_files: list[str] = Field(default_factory=list)

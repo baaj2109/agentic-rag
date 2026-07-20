@@ -36,7 +36,12 @@ def query(
         #     result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search, file_search_path=path)
         status = console.status("[bold green]Thinking...")
         with status:
-            graph.on_status = lambda msg: status.update(f"[bold green]{msg}")
+            async def _on_status(msg):
+                status.update(f"[bold green]{msg}")
+            async def _on_rewrite(msg):
+                status.update(f"[bold cyan]Rewritten: {msg}")
+            graph.on_status = _on_status
+            graph.on_rewrite = _on_rewrite
             result = await graph.query(question, thread_id=thread_id, allow_web_search=not no_web_search, file_search_path=path)
         console.print(Panel(Markdown(result.answer), title="Answer"))
         # 顯示 ReAct 追蹤：列出 assistant 的 tool call 和 tool 回傳結果
@@ -48,7 +53,10 @@ def query(
                     content = m.get("content", "")
                     if m.get("tool_calls"):
                         for tc in m["tool_calls"]:
-                            console.print(f"  • [{role}] → {tc['function']['name']}")
+                            args = tc.get("function", {}).get("arguments", "")
+                            if isinstance(args, dict):
+                                args = ", ".join(f"{k}={v}" for k, v in args.items())
+                            console.print(f"  • [{role}] → {tc['function']['name']}({args})")
                     elif role == "tool":
                         console.print(f"  • [tool] {content}")
                     else:
@@ -164,7 +172,14 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
                             return response
 
                         graph.on_ask_user = handle_ask_user
-                        graph.on_status = lambda msg: status.update(f"[bold green]{msg}")
+                        def handle_status(msg: str):
+                            if msg.startswith("Plan:\n"):
+                                status.stop()
+                                console.print(f"\n[bold magenta]{msg}[/bold magenta]")
+                                status.start()
+                            else:
+                                status.update(f"[bold green]{msg}")
+                        graph.on_status = handle_status
                         result = await graph.query(question, thread_id=thread_id, file_search_path=path)
 
                     # 更新佇列狀態供下一輪顯示
@@ -338,7 +353,7 @@ def eval_frames(
     async def _run():
         from agentic_rag.eval.frames_adapter import run_frames_eval
 
-        results = await run_frames_eval(
+        await run_frames_eval(
             limit=limit,
             max_steps=max_steps,
             output=output,

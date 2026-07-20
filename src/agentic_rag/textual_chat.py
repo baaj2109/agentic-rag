@@ -286,6 +286,17 @@ class TUI(App):
         )
 
     @staticmethod
+    def _render_rewrite_msg(text: str) -> Panel:
+        return Panel(
+            Text(text, style="bright_white"),
+            title="[bold blue]Rewritten question[/bold blue]",
+            title_align="left",
+            border_style="blue",
+            subtitle="(query after rewrite / expansion)",
+            subtitle_align="left",
+        )
+
+    @staticmethod
     def _render_error_msg(e: str) -> Panel:
         return Panel(
             Text(e, style="red"),
@@ -534,29 +545,55 @@ class TUI(App):
 
             self._graph.on_ask_user = handle_ask_user
 
-            async def handle_status(msg: str):
-                self._add_chat_message(
-                    Text(f"  {msg}", style = "dim italic"),
-                    add_sep = False,
-                )
-            self._graph.on_status = handle_status
-            # DEBUG=True 時將 stdout 的 print() 導到 debug pane
+            async def handle_rewrite(text: str) -> None:
+                """Show the rewritten (expanded) question as its own chat bubble."""
+                self._add_chat_message(self._render_rewrite_msg(text))
+
+            self._graph.on_rewrite = handle_rewrite
+
             if settings.debug:
+                self._add_chat_message(
+                    Text(f"  [DEBUG] file_search_path: {self._path}", style="bold yellow"),
+                    add_sep=False,
+                )
+                async def handle_status(msg: str):
+                    if msg.startswith("Switching to") or msg.startswith("Plan:"):
+                        self._add_chat_message(
+                            Text(f"  [DEBUG] {msg}", style="bold yellow"),
+                            add_sep=False,
+                        )
+                    else:
+                        self._add_chat_message(
+                            Text(f"  {msg}", style="dim italic"),
+                            add_sep=False,
+                        )
+                self._graph.on_status = handle_status
                 debug_log = self.query_one("#debug-log", RichLog)
                 debug_log.clear()
                 ctx = redirect_stdout(DebugStream(debug_log))
             else:
+                async def handle_status(msg: str):
+                    self._add_chat_message(
+                        Text(f"  {msg}", style="dim italic"),
+                        add_sep=False,
+                    )
+                self._graph.on_status = handle_status
                 ctx = self._nullcontext()
 
             with ctx:
                 # 執行 LangGraph agent 主流程
                 result = await self._graph.query(
-                    question, thread_id=self._thread_id, file_search_path=self._path
+                    question, thread_id=self._thread_id, file_search_path=self._path,
+                    allow_web_search= False
                 )
 
                 # 更新 agent 內部任務佇列顯示
                 self._current_queue = result.input_queue
                 self._refresh_queue_display()
+
+                # 同步 agent 內部變更的路徑回 TUI
+                if result.file_search_path:
+                    self._path = result.file_search_path
 
                 # 顯示最終回答（Markdown 渲染）
                 self._add_chat_message(self._render_agent_msg(result.answer))

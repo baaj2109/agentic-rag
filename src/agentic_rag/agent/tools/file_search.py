@@ -21,10 +21,15 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
     Returns:
         Search summary with file-level match counts and context lines.
     """
-    root = Path(base_path or settings.file_search_path).expanduser().resolve()
-    search_path = Path(base_path or settings.file_search_path).expanduser()
+    search_path = Path(base_path or settings.file_search_path).expanduser().resolve()
+    root = search_path
     if not search_path.exists():
         return f"Search path '{search_path}' does not exist."
+
+    # 去除 LLM 常見的多餘 regex escape（如 "James A\\. Garfield" → "James A. Garfield"），
+    # 讓搜尋更寬容。只去掉反斜線後面跟著非特殊 regex 字元的 escape。
+    import re as _re
+    pattern = _re.sub(r'\\([. ()\[\]{}*+?^$|,;:!?\'"#/@&=<>~`_-])', r'\1', pattern)
 
     # 安全檢查：確保搜尋路徑在允許範圍內
     if not str(search_path).startswith(str(root) + "/") and search_path != root:
@@ -52,12 +57,11 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
 
     def _rg_args(extra: list[str] | None = None) -> list[str]:
         cmd = [
-            "rg", "--color", "never", "--no-ignore",
+            "rg", "--color", "never", "--no-ignore", "--ignore-case",
             "--max-columns", "500",  # 防止長行消耗過多資源
             # 排除建置產出和第三方套件目錄，避免雜訊
             "--glob", "!**/node_modules/**",
             "--glob", "!**/__pycache__/**",
-            "--glob", "!**/.*/**",
             "--glob", "!**/web/dist/**",
             "--glob", "!*.map",
             "--glob", "!*.min.*",
@@ -83,16 +87,25 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
 
     if count_result.returncode == 1 and not count_result.stdout:
         # rg 回傳 1 代表比對失敗（無結果），不是真正的錯誤
-        return f"[FILE SEARCH] No matches found for pattern: {pattern} in {search_path}"
+        return f"[FILE SEARCH] No matches found for '{pattern}'. Call list_files() with NO argument to list the exact filenames, pick the article that matches your target entity, then retry with a keyword derived from THAT filename (usually the person's name). Do NOT pass a phrase or a subdirectory as the argument."
 
-    file_counts = []
+    file_counts: list[tuple[str, int]] = []
     for line in count_result.stdout.strip().split("\n"):
         if ":" in line:
             fname, count = line.rsplit(":", 1)
-            file_counts.append((fname.strip(), count.strip()))
+            file_counts.append((fname.strip(), int(count.strip())))
 
-    summary_lines = [f"  {f} ({c} matches)" for f, c in file_counts]
-    summary = f"[FILE SEARCH] Found matches for '{pattern}' across {len(file_counts)} files:\n" + "\n".join(summary_lines)
+    file_counts.sort(key=lambda x: x[1], reverse=True)
+    search_path_s = str(search_path)
+    summary_items: list[str] = []
+    for f, c in file_counts:
+        display = f.replace(search_path_s, "").lstrip("/") or Path(f).name
+        summary_items.append(f"  {display} ({c} matches)")
+    summary = f"[FILE SEARCH] '{pattern}' matches:\n" + "\n".join(summary_items)
+    if file_counts:
+        best = file_counts[0][0]
+        best_display = best.replace(search_path_s, "").lstrip("/") or Path(best).name
+        summary += f"\n→ Read \"{best_display}\" first (most matches)"
 
     try:
         detail_result = subprocess.run(
@@ -101,11 +114,14 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         )
         output = detail_result.stdout
     except subprocess.TimeoutExpired:
-        return summary + "\n\n(detail timed out, use --glob to search a specific file)"
+        return summary + "\n\n(detail timed out, try a more specific search pattern)"
+
+    def _shorten_line(line: str) -> str:
+        """Replace absolute search path prefix with empty string."""
+        return line.replace(search_path_s + "/", "")
 
     COMPACT_LIMIT = 16_000
     if len(output) > COMPACT_LIMIT:
-        # 輸出過長時改用精簡模式：只保留行號和內容，捨棄 context 行
         compact_result = subprocess.run(
             _rg_args(["--line-number"]),
             capture_output=True, text=True, timeout=30,
@@ -121,8 +137,8 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
 
         blocks = []
         for fname, matches in per_file.items():
-            short = fname.replace(str(search_path), "")
-            lines_out = "\n".join(f"  {m}" for m in matches[:20])
+            short = fname.replace(search_path_s, "").lstrip("/") or Path(fname).name
+            lines_out = "\n".join(f"  {_shorten_line(m)}" for m in matches[:20])
             if len(matches) > 20:
                 lines_out += f"\n  ... and {len(matches) - 20} more matches"
             blocks.append(f"  {short}:\n{lines_out}")
@@ -131,6 +147,8 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         if len(compact_output) > COMPACT_LIMIT:
             compact_output = compact_output[:COMPACT_LIMIT] + "\n\n... (results truncated)"
 
-        return summary + compact_output
+        return summary + "\n\n" + compact_output
 
-    return summary + "\n\n" + output
+    # Shorten the full output too
+    shortened = "\n".join(_shorten_line(line) for line in output.split("\n"))
+    return summary + "\n\n" + shortened

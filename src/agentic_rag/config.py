@@ -30,7 +30,8 @@ class Settings(BaseSettings):
 
     # Ollama（本地 LLM）
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "gemma4:12b-mlx"
+    # ollama_model: str = "gemma4:12b-mlx"
+    ollama_model: str = "qwen3:14b"
 
     # === 向量嵌入設定 ===
     embedding_provider: str = "local"    # local / openai / ollama
@@ -48,7 +49,8 @@ class Settings(BaseSettings):
 
     # === 檔案搜尋路徑（Agent 可在哪個目錄下找檔案） ===
     # file_search_path: str = "/Users/kehwaweng/Documents/ragflow"
-    file_search_path: str = "/Users/kehwaweng/Documents/agentic_rag"
+    # file_search_path: str = "/Users/kehwaweng/Documents/agentic_rag"
+    file_search_path: str = "/Users/kehwaweng/.cache/agentic_rag/frames_wiki"
     file_search_glob: str = "**/*"
 
     # === DSPy 開關 ===

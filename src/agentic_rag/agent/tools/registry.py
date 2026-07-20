@@ -29,7 +29,7 @@ class ToolRegistry:
             "retrieve": self.retrieve,
             "file_search": self.file_search,
             "calculator": self.calculator,
-            "web_search": self.web_search,
+            # "web_search": self.web_search,
             "list_files": self.list_files,
             "read_file": self.read_file,
             "tree": self.tree,
@@ -68,7 +68,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "file_search",
-                    "description": "Search source code and file contents using ripgrep. Best for finding code patterns: route/endpoint definitions (@app.route, @router, @manager.route), function/class definitions, import statements, specific variable names, or any exact text pattern. Supports regex. Use this for questions about APIs, code structure, or implementation details.",
+                    "description": "Search file contents using ripgrep (regex supported). This is the RIGHT tool for BOTH code and factual text lookups. Use it as your FIRST step for factual questions — e.g. a person's mother, maiden name, birth date, or any specific fact in a Wikipedia/article text file. It returns every matching line WITH its line number and 2 lines of surrounding context, which usually contains the answer directly, so you often do NOT need to read the whole file afterward. Examples: file_search('Harriet Lane mother'), file_search('Garfield Ballou'), file_search('def get_').",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -134,23 +134,23 @@ class ToolRegistry:
                     },
                 },
             },
-            {
-                "type": "function",
-                "function": {
-                    "name": "web_search",
-                    "description": "Search the web for current information when local files are insufficient",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "Web search query",
-                            }
-                        },
-                        "required": ["query"],
-                    },
-                },
-            },
+            # {
+            #     "type": "function",
+            #     "function": {
+            #         "name": "web_search",
+            #         "description": "Search the web for current information when local files are insufficient",
+            #         "parameters": {
+            #             "type": "object",
+            #             "properties": {
+            #                 "query": {
+            #                     "type": "string",
+            #                     "description": "Web search query",
+            #                 }
+            #             },
+            #             "required": ["query"],
+            #         },
+            #     },
+            # },
             {
                 "type": "function",
                 "function": {
@@ -252,7 +252,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "Read the full contents of a file. Use after list_files to inspect README, config files, source code, or any file by path. If the file is large, use offset to read in chunks.",
+                    "description": "Read specific lines of a file. Prefer file_search first — it returns line numbers and context that usually already contain the answer. Only use read_file when you need more context than file_search provided. ALWAYS set 'offset' to the line number reported by file_search to jump straight to the relevant section; NEVER read a file from line 1 sequentially (files can be thousands of lines long).",
                     "parameters": {
                         "type": "object",
                         "properties": {

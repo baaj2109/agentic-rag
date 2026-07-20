@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
-from agentic_rag.config import settings
+# from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
 
 # 生成 prompt：要求 LLM 根據目錄結構與關鍵檔案內容產出 QA pair
@@ -195,7 +194,6 @@ async def generate_benchmark(
     key_files = _get_key_files(root)
 
     # 組裝 prompt 並呼叫 LLM 生成
-    count = per_category * 5  # 5 categories
     prompt = GENERATE_PROMPT.format(
         tree=tree,
         key_files=key_files,

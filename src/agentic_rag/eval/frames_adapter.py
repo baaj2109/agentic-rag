@@ -3,8 +3,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-import os
 import re
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -13,7 +13,9 @@ from urllib.parse import unquote
 import httpx
 
 from agentic_rag.agent.graph import AgentGraph
+from agentic_rag.eval.judge import _extract_json
 from agentic_rag.eval.schemas import EvalResult, ToolCallRecord
+from agentic_rag.llm.client import LLMClient
 
 CACHE_DIR = Path.home() / ".cache" / "agentic_rag" / "frames_wiki"
 WIKI_API = "https://en.wikipedia.org/w/api.php"
@@ -46,31 +48,75 @@ async def _download_article(client: httpx.AsyncClient, title: str) -> str:
             soup = BeautifulSoup(html, "html.parser")
             for tag in soup.select(".infobox, .navbox, .reflist, .references, .mw-empty-elt, .toc, .side-box"):
                 tag.decompose()
-            text = soup.get_text(separator="\n", strip=True)
-            return text
+            return str(soup)
     except Exception:
         pass
     return ""
 
 
-MAX_ARTICLE_CHARS = 5_000
-
-
 async def _ensure_article(client: httpx.AsyncClient, title: str) -> str:
     safe = re.sub(r'[\\/*?:"<>|]', "_", title)
-    cache_path = CACHE_DIR / f"{safe}.txt"
+    cache_path = CACHE_DIR / f"{safe}.html"
     if cache_path.exists():
-        text = cache_path.read_text(encoding="utf-8")
-        return text[:MAX_ARTICLE_CHARS]
+        return cache_path.read_text(encoding="utf-8")
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    text = await _download_article(client, title)
-    cache_path.write_text(text, encoding="utf-8")
+    html = await _download_article(client, title)
+    # 空內容（下載失敗/頁面不存在）不寫入 cache，避免污染 — 下次可重試
+    if html.strip():
+        cache_path.write_text(html, encoding="utf-8")
     await asyncio.sleep(0.3)
-    return text[:MAX_ARTICLE_CHARS]
+    return html
 
 
-def _frames_accuracy(answer: str, gold_answer: str) -> float:
-    return 1.0 if gold_answer.lower() in answer.lower() else 0.0
+JUDGE_SYSTEM_PROMPT = (
+    "You are an impartial grader for a factual QA benchmark. "
+    "Decide whether the agent's answer is correct given the gold answer. "
+    "The answer is correct if it conveys the same fact as the gold answer, "
+    "allowing for differences in formatting, phrasing, units, or extra "
+    "surrounding text. Respond with valid JSON only, no markdown fences: "
+    '{"correct": true} or {"correct": false}'
+)
+
+JUDGE_USER_PROMPT = (
+    "Question: {question}\n\n"
+    "Gold answer: {gold}\n\n"
+    "Agent's answer: {answer}\n\n"
+    "Is the agent's answer correct? Respond with JSON only:"
+)
+
+
+def _substring_match(answer: str, gold_answer: str) -> bool:
+    return bool(gold_answer) and gold_answer.lower() in answer.lower()
+
+
+async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LLMClient) -> float:
+    """Binary correctness: cheap substring shortcut, else LLM judge.
+
+    A substring hit counts as correct immediately. Otherwise an LLM judge
+    decides, tolerating formatting/phrasing differences (numbers-as-words,
+    dates, units). Falls back to the substring result if judging fails.
+    """
+    if _substring_match(answer, gold_answer):
+        return 1.0
+    if not (answer or "").strip():
+        return 0.0
+    try:
+        result = await llm.generate(
+            [
+                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
+                {"role": "user", "content": JUDGE_USER_PROMPT.format(
+                    question=question, gold=gold_answer or "(empty)", answer=answer,
+                )},
+            ],
+            temperature=0.0,
+            max_tokens=64,
+        )
+        parsed = _extract_json(result.get("content", ""))
+        if parsed is not None and "correct" in parsed:
+            return 1.0 if bool(parsed["correct"]) else 0.0
+    except Exception:
+        pass
+    return 0.0
 
 
 async def run_frames_eval(
@@ -81,9 +127,10 @@ async def run_frames_eval(
 ) -> list[EvalResult]:
     """Run agent evaluation on the FRAMES benchmark.
 
-    Uses a direct LLM call (not the agent loop) for fast, reliable scoring.
-    The agent's reflect loop is designed for iterative codebase exploration
-    and doesn't suit the single-pass document QA that FRAMES requires.
+    Each question's Wikipedia articles are written to a temporary directory.
+    The agent searches through them using ``file_search`` and ``read_file``,
+    then synthesises an answer — matching how the agent is designed to work
+    during codebase exploration.
     """
     try:
         from datasets import load_dataset
@@ -98,7 +145,11 @@ async def run_frames_eval(
     n_queries = len(dataset)
     print(f"Running {n_queries} queries from FRAMES ({n_queries}/{total} total)")
 
-    graph = AgentGraph()
+    # Eval mode: auto-confirm any user prompts so batch runs don't hang
+    async def _auto_confirm(question: str) -> str:
+        return "yes"
+    graph = AgentGraph(on_ask_user=_auto_confirm)
+    judge_llm = LLMClient()
     results: list[EvalResult] = []
 
     headers = {"User-Agent": "agentic-rag/0.1.0 (eval; mailto:user@example.com)"}
@@ -113,35 +164,51 @@ async def run_frames_eval(
             if verbose:
                 print(f"\n  [{i + 1}/{n_queries}] {question[:80]}...")
 
-            # Download / cache articles
-            article_blocks: list[str] = []
+            # Write articles to a temp directory for file_search + read_file
+            tmp_dir = Path(tempfile.mkdtemp(prefix="frames_"))
             articles_written = 0
-            for url in raw_links:
-                title = _extract_wikipedia_title(url)
-                if not title:
-                    continue
-                text = await _ensure_article(client, title)
-                if text.strip():
-                    article_blocks.append(f"===== {title} =====\n{text}")
-                    articles_written += 1
+            try:
+                for url in raw_links:
+                    title = _extract_wikipedia_title(url)
+                    if not title:
+                        continue
+                    html = await _ensure_article(client, title)
+                    if html.strip():
+                        safe = re.sub(r'[\\/*?:"<>|]', "_", title)
+                        (tmp_dir / f"{safe}.html").write_text(html, encoding="utf-8")
+                        articles_written += 1
 
-            if verbose:
-                print(f"    Articles: {articles_written}  Gold: {gold_answer[:60]}")
+                if verbose:
+                    print(f"    Articles: {articles_written}  Gold: {gold_answer[:60]}")
 
-            # Run agent with article context injected directly
-            start = time.perf_counter()
-            async def noop(msg: str): pass
-            graph.on_status = noop
-            context = "\n\n".join(article_blocks) if article_blocks else None
-            state = await graph.query(
-                question=question,
-                thread_id=f"frames_{i}",
-                allow_web_search=False,
-                initial_context=context,
-            )
-            elapsed = (time.perf_counter() - start) * 1000
+                # Run agent with file_search_path pointing to the temp articles
+                file_list = "\n".join(f"  - {f.name}" for f in sorted(tmp_dir.iterdir()))
+                strategy = f"""Available local files (each is a Wikipedia article in HTML format):
+{file_list}
 
-            accuracy = _frames_accuracy(state.answer or "", gold_answer)
+Rules:
+1. For each sub-fact, pick the file whose name most directly matches.
+2. Use file_search("keyword") to find matches, then read the matched file with read_file(path, offset=N, max_lines=10).
+3. Switch files if a file's content doesn't match your sub-fact; do NOT read the same file more than 3 times.
+4. When all sub-facts are found, combine them and call submit_answer.
+
+"""
+                start = time.perf_counter()
+                async def noop(msg: str): pass
+                graph.on_status = noop
+                state = await graph.query(
+                    question=question,
+                    thread_id=f"frames_{i}",
+                    allow_web_search=False,
+                    file_search_path=str(tmp_dir),
+                    system_prompt_suffix=strategy,
+                    max_steps=max_steps,
+                )
+                elapsed = (time.perf_counter() - start) * 1000
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+            accuracy = await _frames_accuracy(state.answer or "", gold_answer, question, judge_llm)
 
             # Parse tool calls
             tool_calls: list[ToolCallRecord] = []
@@ -166,7 +233,7 @@ async def run_frames_eval(
                 finished=state.finished,
                 tool_calls=tool_calls,
                 reflect_failures=state.reflect_failures,
-                total_iterations=max(0, 30 - state.remaining_steps),  # consumed steps
+                total_iterations=max(0, max_steps - state.remaining_steps),  # consumed steps
                 latency_ms=elapsed,
                 correctness_score=accuracy,
                 groundedness_score=0.0,
@@ -177,12 +244,15 @@ async def run_frames_eval(
 
             if verbose:
                 acc_label = "✓" if accuracy == 1.0 else "✗"
-                print(f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, 30 - state.remaining_steps)} steps)")
+                print(f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)")
 
     await graph._tracer.ashutdown()
 
     # Summary
     n = len(results)
+    if n == 0:
+        print("No queries evaluated.")
+        return results
     avg_acc = sum(r.correctness_score for r in results) / n
     avg_lat = sum(r.latency_ms for r in results) / n
     avg_iter = sum(r.total_iterations for r in results) / n
@@ -192,6 +262,7 @@ async def run_frames_eval(
     print(f"{'=' * 50}")
     print(f"  Accuracy:       {avg_acc:.2%}")
     print(f"  Avg Latency:    {avg_lat / 1000:.1f}s")
+    print(f"  Avg Steps:      {avg_iter:.1f}")
     print(f"{'=' * 50}")
 
     if output:
