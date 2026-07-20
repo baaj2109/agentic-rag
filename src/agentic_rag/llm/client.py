@@ -27,38 +27,6 @@ class LLMClient:
     Handles message formatting, tool calling, and provider-specific quirks.
     """
 
-    # JSON schema for the structured "agent action" envelope. Used with providers
-    # that support native structured output (OpenAI / OpenAI-compatible json_schema);
-    # for providers that don't (Ollama), we fall back to a best-effort format hint
-    # plus the robust text parser in _parse_action_envelope.
-    AGENT_ACTION_SCHEMA = {
-        "type": "object",
-        "properties": {
-            "stage": {"type": "string", "enum": ["step", "answer", "blocked"]},
-            "step_index": {"type": ["integer", "null"]},
-            "tool": {"type": ["string", "null"]},
-            "args": {"type": "object"},
-            "done": {"type": "boolean"},
-            "answer": {"type": ["string", "null"]},
-            "rationale": {"type": ["string", "null"]},
-        },
-        "required": ["stage", "done"],
-        "additionalProperties": False,
-    }
-
-    @staticmethod
-    def _structured_response_format() -> dict | None:
-        """Return an OpenAI-style ``response_format`` for the action envelope, or
-        ``None`` if the provider does not support JSON-schema structured output."""
-        return {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "agent_action",
-                "schema": LLMClient.AGENT_ACTION_SCHEMA,
-                "strict": True,
-            },
-        }
-
     def __init__(self):
         """Initialize the LLM client using settings-defined provider and model."""
         self.provider = settings.llm_provider
@@ -143,14 +111,6 @@ class LLMClient:
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
-            # 對支援原生結構化輸出的 provider（OpenAI / OpenAI-compatible）要求
-            # 嚴格 JSON schema；Ollama 不保證支援，改以 extra_body["format"]="json"
-            # + 文字解析兜底（見 _generate_with_retry / _parse_action_envelope）。
-            # 注意：OpenAI 不允許同時給 tools 與 response_format，而本設計已由
-            # 信封的 tool/args 承載工具呼叫，故結構化輸出模式下不透傳 tools。
-            if self.provider not in ("ollama", "anthropic"):
-                kwargs["response_format"] = self._structured_response_format()
-                kwargs["tools"] = None
             result, usage = await self._generate_with_retry(**kwargs)
         except Exception as e:
             _debug_log(f"LLM API failed after retries: {e}")
@@ -327,31 +287,18 @@ class LLMClient:
     async def _generate_with_retry(self, **kwargs) -> tuple[dict, dict | None]:
         """Internal generation method with retry decorator."""
         usage = None
-        # Ollama reasoning models (e.g. gemma4) stream their answer into a
-        # `reasoning` field and leave `content` empty unless thinking is
-        # disabled. The agent has its own plan/reflect loop, so we turn
-        # thinking off and let the model reply directly.
         if self.provider == "ollama":
             kwargs = dict(kwargs)
             extra = dict(kwargs.get("extra_body") or {})
             extra["think"] = False
-            # 提示 gemma 系列輸出合法 JSON（agent action 信封），失敗仍可靠
-            # _parse_action_envelope 從散文抽取，故僅為 best-effort。
-            extra["format"] = "json"
             kwargs["extra_body"] = extra
 
         if self.provider == "anthropic":
-            result,usage = await self._generate_anthropic(**kwargs)
+            result, usage = await self._generate_anthropic(**kwargs)
         else:
-
             resp = await self._client.chat.completions.create(**kwargs)
             msg = resp.choices[0].message
 
-            # Reasoning models (e.g. Ollama gemma4) may return their answer in
-            # a `reasoning` field while leaving `content` empty — especially via
-            # the OpenAI-compatible endpoint, which ignores `think: false`. Fall
-            # back to `reasoning` so the agent never sees an empty response
-            # (empty content previously caused infinite think/reflect loops).
             content = msg.content or ""
             if not content and getattr(msg, "reasoning", None):
                 content = msg.reasoning
@@ -363,7 +310,7 @@ class LLMClient:
                     "total": resp.usage.total_tokens
                 }
             _debug_log(f"LLM usage: {usage}")
-            # 嘗試解析 tool_calls
+
             tool_calls = []
             if msg.tool_calls:
                 tool_calls = [
@@ -375,19 +322,16 @@ class LLMClient:
                     for tc in msg.tool_calls
                 ]
 
-            # 如果沒有原生 tool_calls，嘗試從內容解析
+            # 沒有原生 tool_calls → 嘗試從文字內容解析 tool_call JSON 或 action envelope
             if not tool_calls:
                 content, parsed_tool_calls = self._parse_raw_content(result["content"])
                 result["content"] = content
                 tool_calls = parsed_tool_calls
 
-            # 結構化「agent action」信封：從內容解析 stage/tool/args/done/answer。
-            # 信封優先於原生 tool_calls 來決定控制流；但為相容舊執行路徑，
-            # 仍從信封的 tool+args 產生 tool_calls（若存在）。
-            envelope = self._parse_action_envelope(result["content"])
-            if envelope:
-                result["action"] = envelope
-                if envelope.get("tool") and not tool_calls:
+            # 向後相容：解析舊版 action envelope（若模型仍輸出 JSON 信封）
+            if not tool_calls:
+                envelope = self._parse_action_envelope(result["content"])
+                if envelope and envelope.get("tool"):
                     import json as _json
                     import uuid as _uuid
                     tool_calls = [{
@@ -399,6 +343,12 @@ class LLMClient:
                         },
                     }]
                     result["tool_calls"] = tool_calls
+                    if envelope.get("stage") == "answer" and envelope.get("answer"):
+                        result["content"] = envelope["answer"]
+                    result["action"] = envelope
+                elif envelope and envelope.get("stage") == "answer" and envelope.get("answer"):
+                    result["content"] = envelope["answer"]
+                    result["action"] = envelope
 
             if tool_calls:
                 result["tool_calls"] = tool_calls

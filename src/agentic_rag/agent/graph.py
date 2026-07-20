@@ -23,22 +23,10 @@ def _parse_reflect_json(content: str) -> dict | None:
     """Try to extract a JSON object from LLM reflect output.
 
     Tries (in order):
-      1. Top-level JSON object in the string (``{...}``).
-      2. JSON code fence (`````json...`````).
+      1. JSON code fence (`````json...`````) — fastest path.
+      2. Brace-counting extraction of any ``{...}`` block from the string.
     Returns parsed dict or *None*.
     """
-    # Try finding a top-level JSON object anywhere in the string
-    m = re.search(r"\{[^{}]*\}", content, re.DOTALL)
-    if m:
-        candidate = m.group()
-        try:
-            parsed = json.loads(candidate)
-            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-
-    # Try code-fenced block
     m = re.search(r"```(?:json)?\s*\n(.*?)\n```", content, re.DOTALL)
     if m:
         try:
@@ -48,6 +36,23 @@ def _parse_reflect_json(content: str) -> dict | None:
         except json.JSONDecodeError:
             pass
 
+    for i, c in enumerate(content):
+        if c == '{':
+            depth = 0
+            for j in range(i, len(content)):
+                if content[j] == '{':
+                    depth += 1
+                elif content[j] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        candidate = content[i:j+1]
+                        try:
+                            parsed = json.loads(candidate)
+                            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
+                                return parsed
+                        except json.JSONDecodeError:
+                            pass
+                        break
     return None
 
 
@@ -108,21 +113,18 @@ class AgentGraph:
         """
         workflow = StateGraph(AgentState)
 
-        # 註冊三個核心節點 + 規劃節點 + 候選檔案發現節點
         workflow.add_node("planner", self._plan)
         workflow.add_node("agent", self._call_agent)
         workflow.add_node("execute_tool", self._execute_tool)
         workflow.add_node("reflect", self._reflect)
-        workflow.add_node("discover", self._discover)
 
-        # entry → discover（確定性攤牌相關檔案）→ planner → agent
-        workflow.set_entry_point("discover")
-        workflow.add_edge("discover", "planner")
+        workflow.set_entry_point("planner")
         workflow.add_edge("planner", "agent")
 
-        # agent → 有 tool call 就執行工具，否則結束
+        # agent → 有 tool call 就執行工具，有文字答案就驗證，否則結束
         workflow.add_conditional_edges("agent", self._route, {
             "execute_tool": "execute_tool",
+            "reflect": "reflect",
             END: END,
         })
         # 工具執行完後進反思節點
@@ -526,11 +528,8 @@ class AgentGraph:
         # 防呆機制：如果 LLM 回傳空內容或沒有呼叫工具，強制要求它呼叫工具
         if not result.get("content", "").strip() and not result.get("tool_calls"):
             self._debug_log("agent_node", {}, {"retry": "empty response, forcing tool call"})
-            fmt_hint = ""
-            if settings.llm_provider not in ("openai", "anthropic"):
-                fmt_hint = ' Use JSON format: {"tool_call": {"name": "tool_name", "arguments": {...}}}'
             retry_messages = list(messages) + [
-                {"role": "user", "content": f"You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it.{fmt_hint}"},
+                {"role": "user", "content": "You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it."},
             ]
             result = await self.llm.generate(retry_messages, tools=tools)
 
@@ -588,14 +587,30 @@ class AgentGraph:
             "plan_index": new_plan_index,
         })
 
-        update = {
-            "messages": messages + appended,
-            "input_queue": state.input_queue,
-            "plan_index": new_plan_index,
-            "step_results": new_step_results,
-            "current_step_worked": new_step_worked,
-            "last_action": action,
-        }
+        has_tool_calls = bool(result.get("tool_calls"))
+        has_content = bool(result.get("content", "").strip())
+        # 無 tool_calls 但有內容 → 是文字回答，設 answer+awaiting_verification 讓 reflect 把關
+        if not has_tool_calls and has_content and not state.finished:
+            result_text = result.get("content", "").strip()
+            update = {
+                "messages": messages + appended,
+                "answer": result_text,
+                "awaiting_verification": True,
+                "remaining_steps": state.remaining_steps - 1,
+                "plan_index": new_plan_index,
+                "step_results": new_step_results,
+                "current_step_worked": new_step_worked,
+                "last_action": action,
+            }
+        else:
+            update = {
+                "messages": messages + appended,
+                "input_queue": state.input_queue,
+                "plan_index": new_plan_index,
+                "step_results": new_step_results,
+                "current_step_worked": new_step_worked,
+                "last_action": action,
+            }
         return self._build_state_update(state, update)
 
     def _route(self, state: AgentState) -> str:
@@ -620,22 +635,13 @@ class AgentGraph:
         if last.get("tool_calls"):
             return "execute_tool"
 
-        # 2. 檢查是否有內容
+        # 2. 檢查是否有內容（無 tool_calls 的文字 = 最終回答或思考）
         content = last.get("content", "").strip()
         if content:
-            # 最終答案現在以結構化信封 stage:"answer" 表示，會被解析成
-            # submit_answer 的 tool_call（見 LLMClient._parse_action_envelope），
-            # 因此上面的 tool_calls 分支已會導向 execute_tool。此處不再依賴
-            # "submit_answer" 字串判斷。
-
-            # 偵測無 tool call 意圖的長篇自介文字，直接結束（不進 execute_tool）
             if self._looks_like_self_intro(content):
                 return END
-
-            # 若不是最終回答，為了兼容現有 React 邏輯與測試，
-            # 任何包含內容但沒有顯式 tool_calls 的回答，我們暫時預設它可能含有未解析的工具調用，
-            # 因此導向 execute_tool，讓它嘗試解析。
-            return "execute_tool"
+            # 有文字但無 tool_calls → 是回答，送 reflect 驗證
+            return "reflect"
 
         return END
 
