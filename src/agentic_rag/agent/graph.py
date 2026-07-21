@@ -114,12 +114,17 @@ class AgentGraph:
         workflow = StateGraph(AgentState)
 
         workflow.add_node("planner", self._plan)
+        workflow.add_node("auto_decompose", self._auto_decompose)
         workflow.add_node("agent", self._call_agent)
         workflow.add_node("execute_tool", self._execute_tool)
         workflow.add_node("reflect", self._reflect)
 
         workflow.set_entry_point("planner")
-        workflow.add_edge("planner", "agent")
+        workflow.add_conditional_edges("planner", self._route_after_planner, {
+            "auto_decompose": "auto_decompose",
+            "agent": "agent",
+        })
+        workflow.add_edge("auto_decompose", "agent")
 
         # agent → 有 tool call 就執行工具，有文字答案就驗證，否則結束
         workflow.add_conditional_edges("agent", self._route, {
@@ -681,6 +686,21 @@ class AgentGraph:
             return "planner"
         return "agent"
 
+    def _route_after_planner(self, state: AgentState) -> str:
+        """After the planner node: route to auto_decompose if plan requires it, else agent.
+
+        Args:
+            state: Current agent state.
+
+        Returns:
+            str: ``"auto_decompose"`` or ``"agent"``.
+        """
+        sub_questions = self._extract_sub_questions_from_plan(state)
+        if sub_questions:
+            self._debug_log("route", {}, {"route_after_planner": "auto_decompose"})
+            return "auto_decompose"
+        return "agent"
+
     def _is_trivial_input(self, text: str) -> bool:
         """Whether an input needs no planning/discovery.
 
@@ -881,6 +901,39 @@ class AgentGraph:
 
         return self._build_state_update(state, {"plan": steps, "plan_index": 0, "task_question": new_task, "step_results": [], "current_step_worked": False})
 
+    async def _auto_decompose(self, state: AgentState) -> dict:
+        """Run decompose automatically when the plan requires it.
+
+        Extracts sub-questions from the plan, runs decompose (which spawns
+        SubAgents), and stores the result as a tool message for the agent.
+
+        Args:
+            state: Current agent state.
+
+        Returns:
+            dict: State update with decompose result in messages.
+        """
+        sub_questions = self._extract_sub_questions_from_plan(state)
+        if not sub_questions:
+            return {}
+        if self.on_status:
+            await self.on_status("Executing decompose...")
+        from agentic_rag.agent.tools.decompose import decompose
+        result = await decompose(
+            questions=json.dumps(sub_questions),
+            file_search_path=state.file_search_path,
+            on_status=self.on_status,
+        )
+        return {
+            "messages": [{
+                "role": "tool",
+                "tool_call_id": "auto_decompose",
+                "name": "decompose",
+                "content": result,
+            }],
+            "remaining_steps": state.remaining_steps - 1,
+        }
+
     def _format_plan_section(self, plan: list[str], plan_index: int, step_results: list[str] | None = None) -> str:
         """Build the plan section string with dynamic markers for the system prompt.
 
@@ -931,6 +984,21 @@ class AgentGraph:
             + "9. 若使用者的輸入是針對上一題答案的追問/澄清/質疑（例如「這是我問的問題嗎」「為什麼」「你怎麼分析的」），你的任務仍然是回答「原始問題」，不要把它當成新研究題目重跑，也不要把對話過程當成答案。\n"
             + "10. **最後一步一定呼叫 submit_answer，絕不把文章摘要當答案**：不管是否找齊所有事實，流程結束前都必須呼叫 submit_answer，給出對「原始問題」的直接答案。若某個事實在本地檔案找不到，且 web_search 可用，就先呼叫 web_search 補齊再 submit_answer；若 web_search 也找不到，就 submit_answer 並在答案中明說「根據提供的資料無法確認 X」。絕對禁止在沒有 submit_answer 的情況下，把讀到的文章摘要/報告當成最終回應。\n"
         )
+
+    @staticmethod
+    def _extract_sub_questions_from_plan(state: AgentState) -> list[str] | None:
+        """If the current plan step requires decompose, extract sub-questions from the plan."""
+        if not state.plan or state.plan_index >= len(state.plan):
+            return None
+        current = state.plan[state.plan_index]
+        if "decompose" not in current.lower():
+            return None
+        sub_questions = []
+        for step in state.plan:
+            m = re.match(r"[-*\d]*\.?\s*Sub-question\s+\d+\s*:\s*(.+)", step.strip())
+            if m:
+                sub_questions.append(m.group(1).strip())
+        return sub_questions if sub_questions else None
 
     def _advance_plan_on_step_done(self, state: AgentState, content: str, had_tool: bool):
         """Validate a `[STEP_DONE]` signal and advance the plan.
