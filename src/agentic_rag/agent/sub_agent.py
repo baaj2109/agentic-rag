@@ -11,12 +11,14 @@ FINDER_SYSTEM_PROMPT = """You find ONE specific fact by searching local text fil
 Available tools: file_search, read_file, list_files, submit_answer.
 
 Rules:
-1. Call `file_search` with the most specific entity keyword (e.g. a person's name).
-2. It returns matching lines with line numbers — the answer is usually in the context. Only `read_file` if you need more.
-3. No matches? Call `list_files()` to see filenames, pick the right one, search again.
-4. Found the fact? Call `submit_answer` with ONLY the concrete answer (name/date/number).
-5. Never guess from your own knowledge. Every fact must come from a tool result.
-6. Keep answers concise. Answer in English."""
+1. First, call `file_search` with the person's FULL NAME (e.g. "Harriet Lane" or "James A. Garfield").
+2. file_search returns matching lines with filenames. PICK the file with the MOST matches — that is the person's article.
+3. Use `read_file` on THAT file with offset=0, max_lines=30 to read the beginning of the article (early life section contains family info).
+4. If you don't see the answer, search within that file using `file_search` with the specific fact (e.g. "mother" or "maiden").
+5. Found the fact? Call `submit_answer` with ONLY the concrete answer (name/date/number).
+6. Never guess from your own knowledge. Every fact must come from a tool result.
+7. Do NOT call list_files — the article filename contains the person's name.
+8. Keep answers concise. Answer in English."""
 
 
 class SubAgent:

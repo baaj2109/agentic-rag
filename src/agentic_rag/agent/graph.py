@@ -1524,6 +1524,19 @@ class AgentGraph:
                 status_msg = self._build_tool_status(name, arguments)
                 await self.on_status(status_msg)
 
+            # 防呆：auto_decompose 已執行過，不讓 agent 再叫 decompose
+            if name == "decompose":
+                existing = [m for m in new_messages if m.get("role") == "tool" and m.get("name") == "decompose"]
+                if existing:
+                    output = f"Decompose already completed:\n\n{existing[-1]['content']}\n\nUse these results instead of calling decompose again."
+                    new_messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": output,
+                        "name": name,
+                    })
+                    continue
+
             # submit_answer 是特殊工具：先設定答案，但不直接結束——
             # 必須經 reflect 驗證（correctness / 是否立基工具內容）才真正完成。
             # 若 plan 尚未走完最後一步，也不視為最終答案，nudge 回 agent 續跑。
