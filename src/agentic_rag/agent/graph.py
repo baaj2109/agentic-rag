@@ -996,8 +996,14 @@ class AgentGraph:
         sub_questions = []
         for step in state.plan:
             m = re.match(r"[-*\d]*\.?\s*Sub-question\s+\d+\s*:\s*(.+)", step.strip())
+            if not m:
+                m = re.match(r"[-*\d]*\.?\s*Call\s+`decompose`\s+with\s+sub-question:\s*(.+)", step.strip())
+            if not m:
+                m = re.match(r"[-*\d]*\.?\s*decompose\s+.*?sub-question[:\s]+\"?([^\"]+)\"?", step.strip(), re.IGNORECASE)
             if m:
-                sub_questions.append(m.group(1).strip())
+                text = m.group(1).strip().strip('"')
+                if text:
+                    sub_questions.append(text)
         return sub_questions if sub_questions else None
 
     def _advance_plan_on_step_done(self, state: AgentState, content: str, had_tool: bool):
