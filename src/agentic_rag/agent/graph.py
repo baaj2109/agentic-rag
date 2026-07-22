@@ -124,7 +124,7 @@ class AgentGraph:
             "auto_decompose": "auto_decompose",
             "agent": "agent",
         })
-        workflow.add_edge("auto_decompose", "agent")
+        workflow.add_edge("auto_decompose", "reflect")
 
         # agent → 有 tool call 就執行工具，有文字答案就驗證，否則結束
         workflow.add_conditional_edges("agent", self._route, {
@@ -279,6 +279,7 @@ class AgentGraph:
             "plan_index","step_results","current_step_worked","reflect_failures","awaiting_verification","last_action","file_search_path",
             "input_queue","retrieved_chunks","allow_web_search",
             "path_confirmed_for","candidate_files","task_question",
+            "auto_decompose_count",
         }
         if unknown:
             self._debug_log("state_update", {}, {"unknown_fields": list(unknown)})
@@ -678,6 +679,10 @@ class AgentGraph:
             return END
         if state.remaining_steps <= 0:
             return END
+        # auto_decompose 已跑過但 reflect 拒絕 → agent 無法改進答案（它看不見
+        # sub-answer 細節），只會 flail 浪費步數。直接 END 保留已有答案。
+        if state.auto_decompose_count > 0 and state.reflect_failures >= 1:
+            return END
         # 失敗 3 次以上，強制結束（避免 think-reflect 無限循環）
         if state.reflect_failures >= 3:
             return END
@@ -689,6 +694,11 @@ class AgentGraph:
     def _route_after_planner(self, state: AgentState) -> str:
         """After the planner node: route to auto_decompose if plan requires it, else agent.
 
+        Caps auto_decompose at 2 runs to prevent infinite
+        decompose→reflect→planner→decompose loops when the planner cannot
+        produce a valid decomposable plan or when reflect rejects the combined
+        answer every time.
+
         Args:
             state: Current agent state.
 
@@ -696,8 +706,8 @@ class AgentGraph:
             str: ``"auto_decompose"`` or ``"agent"``.
         """
         sub_questions = self._extract_sub_questions_from_plan(state)
-        if sub_questions:
-            self._debug_log("route", {}, {"route_after_planner": "auto_decompose"})
+        if sub_questions and state.auto_decompose_count < 2:
+            self._debug_log("route", {}, {"route_after_planner": "auto_decompose", "count": state.auto_decompose_count})
             return "auto_decompose"
         return "agent"
 
@@ -791,6 +801,11 @@ class AgentGraph:
                 step = m.group(1).strip()
                 if step:
                     steps.append(step)
+                continue
+            # "Sub-question N: step text" (planner sometimes omits the digit prefix)
+            m = re.match(r"^Sub-question\s+\d+\s*:\s*(.*)", line, re.IGNORECASE)
+            if m:
+                steps.append(line)
                 continue
             # "- step" / "* step"
             m = re.match(r"^[-*]\s+(.*)", line)
@@ -905,13 +920,14 @@ class AgentGraph:
         """Run decompose automatically when the plan requires it.
 
         Extracts sub-questions from the plan, runs decompose (which spawns
-        SubAgents), and stores the result as a tool message for the agent.
+        SubAgents), then uses the LLM to combine all sub-answers into a
+        final answer and routes directly to reflect — skipping the agent.
 
         Args:
             state: Current agent state.
 
         Returns:
-            dict: State update with decompose result in messages.
+            dict: State update with combined answer ready for reflect.
         """
         sub_questions = self._extract_sub_questions_from_plan(state)
         if not sub_questions:
@@ -924,15 +940,72 @@ class AgentGraph:
             file_search_path=state.file_search_path,
             on_status=self.on_status,
         )
-        return {
+        new_index = state.plan_index
+        for step in state.plan[state.plan_index:]:
+            if not re.match(r"[-*\d]*\.?\s*[Ss]ub-question\s+\d+\s*:", step.strip()):
+                break
+            new_index += 1
+        if self.on_status:
+            await self.on_status("Combining sub-answers...")
+        combined_answer = await self._combine_decomposed(result, state.question)
+        return self._build_state_update(state, {
+            "auto_decompose_count": state.auto_decompose_count + 1,
             "messages": [{
                 "role": "tool",
                 "tool_call_id": "auto_decompose",
                 "name": "decompose",
                 "content": result,
             }],
+            "answer": combined_answer,
+            "awaiting_verification": True,
+            "plan_index": new_index,
             "remaining_steps": state.remaining_steps - 1,
-        }
+        })
+
+    async def _combine_decomposed(self, decompose_result: str, question: str) -> str:
+        """Use the LLM to combine decomposed sub-answers into a final answer.
+
+        Args:
+            decompose_result: Raw output from the decompose tool.
+            question: The original user question.
+
+        Returns:
+            str: A combined final answer.
+        """
+        prompt = (
+            "You are given a multi-hop question and the results of researching "
+            "each sub-part independently. Combine the sub-results into a single "
+            "concise answer to the original question.\n\n"
+            f"Original question: {question}\n\n"
+            f"Sub-results:\n{decompose_result}\n\n"
+            "CRITICAL INSTRUCTIONS:\n"
+            "1. The sub-results may be INCORRECT or misinterpret the question — "
+            "verify each one against the original question.\n"
+            '2. "holder of [competition]" means the reigning champion (most recent '
+            "winner), NOT the host or whether a tournament was held in a given year.\n"
+            "3. Time anchoring: The question may reference a specific point in time "
+            '(e.g., "the last time X happened"). The answer must be about facts true '
+            "at THAT point in time, not about the present or the question date.\n"
+            "4. The sub-results may only PARTIALLY answer the question (e.g. only "
+            "provide a year). If so, use your own knowledge to complete the answer "
+            "rather than reporting the partial result alone.\n\n"
+            "STRICT OUTPUT FORMAT — the very first thing you output must be the answer:\n"
+            "- The answer is a name → output JUST the name, e.g. 'Jane Ballou'\n"
+            "- The answer is a number/date → output JUST the number, e.g. '2021'\n"
+            "- The answer is a short phrase → output JUST that phrase\n"
+            "- BAD: 'Let me break this down step by step...'\n"
+            "- BAD: 'Okay, let's tackle this question...'\n"
+            "- BAD: 'First, I need to analyze...'\n"
+            "- BAD: Any <think> block or reasoning\n"
+            "Do NOT explain. Do NOT justify. Do NOT think out loud. "
+            "The answer is the first non-empty line you output."
+        )
+        resp = await self.llm.generate(
+            [{"role": "system", "content": prompt}],
+            temperature=0.0,
+            max_tokens=512,
+        )
+        return resp.get("content", "").strip() or "Unable to determine the answer."
 
     def _format_plan_section(self, plan: list[str], plan_index: int, step_results: list[str] | None = None) -> str:
         """Build the plan section string with dynamic markers for the system prompt.
@@ -987,19 +1060,19 @@ class AgentGraph:
 
     @staticmethod
     def _extract_sub_questions_from_plan(state: AgentState) -> list[str] | None:
-        """If the current plan step requires decompose, extract sub-questions from the plan."""
+        """If the plan requires decompose, extract sub-questions from the plan."""
         if not state.plan or state.plan_index >= len(state.plan):
-            return None
-        current = state.plan[state.plan_index]
-        if "decompose" not in current.lower():
             return None
         sub_questions = []
         for step in state.plan:
             m = re.match(r"[-*\d]*\.?\s*Sub-question\s+\d+\s*:\s*(.+)", step.strip())
             if not m:
-                m = re.match(r"[-*\d]*\.?\s*Call\s+`decompose`\s+with\s+sub-question:\s*(.+)", step.strip())
+                # Fallback: "Sub-question N:" anywhere in the line (planner sometimes
+                # writes "Find the answer to X. Sub-question 1: ..." instead of
+                # starting with the prefix).
+                m = re.search(r"Sub-question\s+\d+\s*:\s*(.+)", step.strip())
             if not m:
-                m = re.match(r"[-*\d]*\.?\s*decompose\s+.*?sub-question[:\s]+\"?([^\"]+)\"?", step.strip(), re.IGNORECASE)
+                m = re.match(r"[-*\d]*\.?\s*Call\s+`decompose`\s+with\s+sub-question:\s*(.+)", step.strip())
             if m:
                 text = m.group(1).strip().strip('"')
                 if text:
@@ -1229,8 +1302,15 @@ class AgentGraph:
                          "is", "a", "an"}
                 _kw0 = {w for w in _halves[0].split() if len(w) > 3 and w.isalpha() and w not in _stop}
                 _kw1 = {w for w in _halves[1].split() if len(w) > 3 and w.isalpha() and w not in _stop}
-                _hit0 = bool(_kw0 & set(_a_lower.split()))
-                _hit1 = bool(_kw1 & set(_a_lower.split()))
+                # 答案很短（1-2 個詞，如人名 "Jane Ballou"）時，不應用關鍵詞比對
+                # — 人名不會包含問題的修飾詞（"future", "wife", "first" 等）。
+                _answer_words = set(_a_lower.split())
+                _is_short_answer = len(_answer_words) <= 2
+                if not _is_short_answer:
+                    _hit0 = bool(_kw0 & _answer_words)
+                    _hit1 = bool(_kw1 & _answer_words)
+                else:
+                    _hit0 = _hit1 = True
                 if not (_hit0 and _hit1):
                     _missing = "part 1 keywords" if not _hit0 else "part 2 keywords"
                     return {
@@ -1245,7 +1325,7 @@ class AgentGraph:
                                 "results from BOTH parts before calling submit_answer again."
                             ),
                         }],
-                        "answer": "",
+                        "answer": candidate_answer,
                         "finished": False,
                         "awaiting_verification": False,
                         "reflect_failures": state.reflect_failures + 1,

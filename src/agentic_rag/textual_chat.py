@@ -590,7 +590,7 @@ class TUI(App):
                 # 執行 LangGraph agent 主流程
                 result = await self._graph.query(
                     question, thread_id=self._thread_id, file_search_path=self._path,
-                    allow_web_search= False
+                    allow_web_search=False
                 )
 
                 # 更新 agent 內部任務佇列顯示

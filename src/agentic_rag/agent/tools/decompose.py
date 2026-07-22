@@ -15,6 +15,9 @@ async def decompose(
     Each sub-question gets its own mini agent session with isolated context,
     preventing cross-contamination (e.g. confusing Garfield's mother with his wife).
     Sub-questions can search files independently and return their findings.
+    After each sub-question is answered, remaining sub-questions are checked
+    for placeholders ([year], [team], etc.) and those are filled in from the
+    answers already obtained — enabling dependent sub-questions.
 
     Args:
         questions: JSON array of sub-question strings.
@@ -47,7 +50,13 @@ async def decompose(
 
     colors = ["cyan", "magenta", "green", "yellow", "blue"]
     results: list[str] = []
-    for i, sub_q in enumerate(parsed):
+    # Keep a mutable copy so we can fill placeholders in remaining questions
+    remaining = list(parsed)
+
+    for i in range(len(parsed)):
+        if i >= len(remaining):
+            break
+        sub_q = remaining[i]
         label = f"Sub {i + 1}"
         color = colors[i % len(colors)]
 
@@ -78,10 +87,70 @@ async def decompose(
         answer = await agent.run(sub_q)
         results.append(f"Sub-question {i + 1}: {sub_q}\n  → {answer}")
 
+        # After each sub-question, fill placeholders in remaining questions
+        # from the answer just obtained (supports chained dependency).
+        for j in range(i + 1, len(remaining)):
+            remaining[j] = _fill_placeholders(remaining[j], answer)
+
     summary = "\n\n".join(results)
     if on_status:
         await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")
     return summary
+
+
+def _fill_placeholders(text: str, answer: str) -> str:
+    """Replace placeholders like [year] in *text* with values extracted from *answer*.
+
+    Only explicitly supported placeholders are replaced:
+      - ``[year]``  → last 4‑digit year found in *answer*
+      - ``[team]``  → first capitalized team/club name in *answer*
+      - ``[title]`` → first extracted entity (book title, person name, etc.) in *answer*
+      - Natural language: "the year" / "that year" / "the same year" → year
+
+    Generic ``[...]`` is NOT supported to avoid cross-contamination
+    (e.g. a book title filling a ``[height]`` placeholder).
+    """
+    if "[" not in text and "year" not in text.lower():
+        return text
+    year = _extract_year(answer)
+    if year:
+        text = text.replace("[year]", year)
+        text = text.replace("[Year]", year)
+        text = text.replace("[YEAR]", year)
+        text = text.replace("the year", year)
+        text = re.sub(r"\bthat year\b", year, text)
+        text = re.sub(r"\bthe same year\b", year, text)
+    team = _extract_team(answer)
+    if team:
+        text = text.replace("[team]", team)
+        text = text.replace("[Team]", team)
+    title = _extract_entity(answer)
+    if title:
+        text = text.replace("[title]", title)
+        text = text.replace("[Title]", title)
+    return text
+
+
+def _extract_year(text: str) -> str | None:
+    """Extract the most relevant year from a string.
+
+    Prefers the last 4-digit number (which is usually the final/result year
+    in a range like "2020-2021" or "2011-2012 season"). Falls back to the
+    first 4-digit number.
+    """
+    all_years = re.findall(r"(\d{4})", text)
+    if not all_years:
+        return None
+    return all_years[-1]
+
+
+def _extract_team(text: str) -> str | None:
+    """Extract the first bold-marked or capitalized team/club name."""
+    m = re.search(r"\*\*([A-Z][a-zA-Z]*(?:\s+[A-Z][a-zA-Z]*)*)\*\*", text)
+    if m:
+        return m.group(1)
+    m = re.search(r"([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})", text)
+    return m.group(1) if m else None
 
 
 def _extract_entity(question: str) -> str | None:
@@ -99,11 +168,11 @@ def _extract_entity(question: str) -> str | None:
     if m:
         return m.group(1).strip()
     # 3. Name after "mother/father/wife of X"
-    m = re.search(r'(?:mother|wife|father|husband)\s+of\s+(?:the\s+)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', question)
+    m = re.search(r'(?:mother|wife|father|husband)\s+of\s+(?:the\s+)?([A-Z][a-zA-Z.]*(?:\s+[A-Z][a-zA-Z.]*)*[a-zA-Z)])', question)
     if m:
         return m.group(1).strip()
-    # 4. First capitalized proper noun pair
-    m = re.search(r'([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})', question)
+    # 4. First capitalized proper noun pair (handles middle initials like "James A. Garfield")
+    m = re.search(r'([A-Z][a-zA-Z.]*(?:\s+[A-Z][a-zA-Z.]*){1,3})', question)
     if m:
         return m.group(1).strip()
     return None

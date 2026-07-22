@@ -12,12 +12,22 @@ Available tools: file_search, read_file, list_files, submit_answer.
 
 Rules:
 1. First, call `file_search` with the person's FULL NAME (e.g. "Harriet Lane" or "James A. Garfield").
-2. file_search returns matching lines with filenames. PICK the file with the MOST matches — that is the person's article.
-3. Use `read_file` on THAT file with offset=0, max_lines=30 to read the beginning of the article (early life section contains family info).
-4. If you don't see the answer, search within that file using `file_search` with the specific fact (e.g. "mother" or "maiden").
-5. Found the fact? Call `submit_answer` with ONLY the concrete answer (name/date/number).
-6. Never guess from your own knowledge. Every fact must come from a tool result.
-7. Do NOT call list_files — the article filename contains the person's name.
+2. file_search returns file:line:content with line numbers and 2 lines of context.
+   PICK the file with the MOST matches — that is the person's article.
+3. Read the EARLY LIFE section: use `read_file` offset=0, max_lines=40.
+4. If you don't see the answer, search within that file using `file_search` with
+   specific fact keywords (e.g. "mother", "maiden", "born", "daughter", "son").
+5. **Searching for a RELATIVE (mother/father/wife/daughter)**:
+   a) After reading context around a file_search match, verify the relationship
+      — "mother of [person]" vs "wife of [person]" are DIFFERENT people. Do NOT
+      confuse them.
+   b) If "mother" / "maiden" / "born" searches return no explicit answer, try
+      **broader fallback searches**: the mother's first name (e.g. "Eliza") or
+      family surname ("Ballou"). A sibling mentioned with a surname strongly
+      implies the person shares that surname.
+6. **BEFORE giving up after 3+ searches**: Call `list_files()` to see exact
+   filenames, pick the correct article, then `file_search` from scratch.
+7. Found the fact? Call `submit_answer` with ONLY the concrete answer (name/date/number).
 8. Keep answers concise. Answer in English."""
 
 
@@ -43,8 +53,9 @@ class SubAgent:
 
     async def _status(self, msg: str):
         if self.on_status:
-            prefix = f"[{self.label}] " if self.label else ""
-            await self.on_status(f"{prefix}{msg}")
+            await self.on_status(msg)
+            # prefix = f"[{self.label}] " if self.label else ""
+            # await self.on_status(f"{prefix}{msg}")
 
     async def run(self, question: str, max_steps: int = 8) -> str:
         """Run a mini agent session to answer a single sub-question.

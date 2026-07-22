@@ -52,3 +52,4 @@ class AgentState(BaseModel):
     path_confirmed_for: str | None = None
     blocked_base_path: str | None = None
     candidate_files: list[str] = Field(default_factory=list)
+    auto_decompose_count: int = 0

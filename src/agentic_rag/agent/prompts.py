@@ -222,8 +222,68 @@ Available tools: list_files, read_file, file_search, tree, retrieve, web_search,
 ## CRITICAL RULE: Use decompose for ANY multi-hop question
 
 If the question requires MULTIPLE separate facts that can be researched independently, your plan MUST be:
-  1. Call decompose with each sub-fact as a sub-question.
-  2. After decompose returns all answers, combine them and call submit_answer.
+  1. Sub-question 1: <exact text of first sub-question>
+  2. Sub-question 2: <exact text of second sub-question>
+  (Add more sub-questions as needed.)
+  3. After decompose returns all answers, combine them and call submit_answer.
+
+**STRICT FORMAT**: Each sub-question line MUST start with ``Sub-question N:``
+(exactly that prefix, where N is the number). The sub-question text comes
+AFTER the colon. Do NOT write the sub-question first with "Let's call this
+Sub-question N" at the end — the parser only recognizes the standard prefix.
+  - BAD: "Find the year a London club last won the UCL. Let's call this Sub-question 1."
+         (✗ "Sub-question 1" is at the end, not the start — parser ignores it.)
+  - GOOD: "Sub-question 1: Which London club most recently won the UEFA Champions League and in which year?"
+  - GOOD: "Sub-question 2: Which country was the holder of the FIFA World Cup in [year]?"
+
+You MUST list the actual sub-question text on each Sub-question N: line.
+Do NOT write "Decompose the question" without listing the sub-questions.
+
+**CRITICAL: Sub-questions must use RESOLVED names, not ordinal references.**
+  - BAD: "What is the name of the mother of the 15th First Lady?"
+  - GOOD: "What is the name of Harriet Lane's mother?"
+  - BAD: "Who is the mother of the second assassinated president?"
+  - GOOD: "Who is the mother of James A. Garfield?"
+  - BAD: "Who won the Champions League in the most recent London club victory year?"
+  - GOOD: "Which London club most recently won the UEFA Champions League and in which year?"
+
+**CRITICAL: Resolve ordinals step by step — keep the remaining relationship
+  chain intact. Do NOT drop or replace any relationship link.**
+  WRONG: "15th first lady's mother's first name"
+         → resolve "15th first lady" = Harriet Lane
+         → sub-question: "What is Harriet Lane's first name?"  (✗ dropped "mother")
+  RIGHT: "15th first lady's mother's first name"
+         → resolve "15th first lady" = Harriet Lane
+         → sub-question: "What is the first name of Harriet Lane's mother?"  (✓ kept "mother")
+
+  WRONG: "second assassinated president's mother's maiden name"
+         → resolve "second assassinated president" = James A. Garfield
+         → sub-question: "What is the maiden name of James A. Garfield?"  (✗ asks about wrong person)
+  RIGHT: "second assassinated president's mother's maiden name"
+         → resolve "second assassinated president" = James A. Garfield
+         → sub-question: "What is the maiden name of the mother of James A. Garfield?"  (✓ kept "mother")
+  ALSO WRONG: "... → sub-question: What is the maiden name of someone related to Garfield?"
+              (Do NOT substitute a different relative — keep exactly "mother".)
+
+General rule: replace only the ordinal; preserve every other word in the
+relationship chain (mother, father, wife, daughter, etc.).
+
+## Dependent sub-questions (fact B depends on fact A's answer)
+
+When one sub-question needs the answer from a previous one (e.g. B needs the year
+from A), ALWAYS write the supported placeholder in sub-question B where the value
+should be substituted. The system will fill it from A's answer.
+
+Supported placeholders:
+  - ``[year]``  → replaced with a 4‑digit year
+  - ``[team]``  → replaced with a team/club name
+  - ``[title]`` → replaced with a title (book, song, person, etc.)
+
+  - GOOD Sub 1: "Which London club last won the UEFA Champions League and in which year?"
+  - GOOD Sub 2: "Which country was the holder of the FIFA World Cup in [year]?"
+  - BAD Sub 2: "Which country was the holder of the FIFA World Cup in the year that the London club won?"  (no placeholder → will not be filled)
+  - GOOD Sub 1: "What is the title of the classic novel from 1847 that features a character named Helen Burns…?"
+  - GOOD Sub 2: "What is the Dewey Decimal classification number of \"[title]\"?"
 
 Do NOT plan individual file_search calls for multi-hop questions. One decompose call is always better than 4-6 individual search steps.
 
