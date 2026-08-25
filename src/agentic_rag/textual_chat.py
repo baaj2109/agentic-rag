@@ -28,6 +28,7 @@ class DebugStream(io.StringIO):
         super().__init__()
         self._log = log
         self._buf = ""
+        self._lines: list[str] = []
 
     def write(self, s: str) -> None:
         """緩衝直到收到換行，再整行寫入 debug log。
@@ -40,6 +41,7 @@ class DebugStream(io.StringIO):
             lines = self._buf.rstrip("\n").split("\n")
             for line in lines:
                 if line.rstrip():
+                    self._lines.append(line)
                     self._log.write(Text(line, style="dim cyan"))
             self._buf = ""
         super().write(s)
@@ -142,6 +144,20 @@ class ChatLog(RichLog):
             await super()._on_click(event)
 
 
+class DebugLog(RichLog):
+    """RichLog that emits ``DoubleClicked`` on double-click for debug pane."""
+
+    class DoubleClicked(Message):
+        """Double-click detected on the debug log."""
+
+    async def _on_click(self, event: Click) -> None:
+        if event.chain >= 2:
+            self.post_message(self.DoubleClicked())
+            event.stop()
+        else:
+            await super()._on_click(event)
+
+
 class MessagePopup(Screen):
     """Modal screen showing conversation text in a selectable ``TextArea``."""
 
@@ -157,10 +173,10 @@ class MessagePopup(Screen):
     }
     """
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, title: str = "History") -> None:
         super().__init__()
         self._text = text
-        self.title = "History"
+        self.title = title
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -214,7 +230,7 @@ class TUI(App):
         text-align: center;
     }
     #debug-log {
-        height: 8;
+        height: 16;
         border: round $error;
         margin: 0 1;
         display: none;
@@ -243,6 +259,7 @@ class TUI(App):
         self._agent_task: asyncio.Task | None = None    # 當前 agent 的 asyncio task
         self._pending_questions: list[str] = []         # 等待處理的使用者問題
         self._chat_messages: list[Any] = []             # chat-log 內容緩衝區
+        self._debug_stream: DebugStream | None = None   # debug stream for popup
         self._spinner: Spinner | None = None            # spinner 動畫實例
         self._confirm_timer: Timer | None = None        # 5 秒 auto-dismiss timer
 
@@ -253,7 +270,7 @@ class TUI(App):
         yield ChatLog(id="chat-log", highlight=True, markup=True)
         yield Static(id="spinner")
         yield Static(id="cancel-confirm")
-        yield RichLog(id="debug-log", highlight=True, markup=True)
+        yield DebugLog(id="debug-log", highlight=True, markup=True)
         yield HistoryInput(id="chat-input", placeholder="Type your message and press Enter...")
 
     # ── 訊息渲染 helper ──────────────────────────────────────────
@@ -353,7 +370,7 @@ class TUI(App):
 
         # DEBUG 模式時顯示 debug pane
         if settings.debug:
-            self.query_one("#debug-log", RichLog).styles.display = "block"
+            self.query_one("#debug-log", DebugLog).styles.display = "block"
 
         self._graph = AgentGraph()
         self._spinner = Spinner(self.query_one("#spinner", Static))
@@ -417,6 +434,14 @@ class TUI(App):
         """Open a popup with selectable conversation text on double-click."""
         text = self._build_conversation_text()
         self.push_screen(MessagePopup(text))
+
+    def on_debug_log_double_clicked(self, event: DebugLog.DoubleClicked) -> None:
+        """Open a popup with selectable debug text on double-click."""
+        if self._debug_stream and self._debug_stream._lines:
+            text = "\n".join(self._debug_stream._lines)
+        else:
+            text = "(no debug output)"
+        self.push_screen(MessagePopup(text, title="Debug Log"))
 
     def key_escape(self) -> None:
         """Cancel the current agent task with double-ESC confirmation."""
@@ -568,9 +593,10 @@ class TUI(App):
                             add_sep=False,
                         )
                 self._graph.on_status = handle_status
-                debug_log = self.query_one("#debug-log", RichLog)
+                debug_log = self.query_one("#debug-log", DebugLog)
                 debug_log.clear()
-                ctx = redirect_stdout(DebugStream(debug_log))
+                self._debug_stream = DebugStream(debug_log)
+                ctx = redirect_stdout(self._debug_stream)
             else:
                 async def handle_status(msg: str):
                     if "[" in msg and ("[/" in msg or "]" in msg):

@@ -73,6 +73,13 @@ async def read_file(path: str, max_lines: int = 30, offset: int = 0, base_path: 
         lines, has_more = await asyncio.to_thread(_read_lines, file_path, offset, max_lines)
 
         content = "\n".join(lines)
+        
+        # Strip HTML tags for .html/.htm files to improve LLM comprehension
+        if file_path.suffix.lower() in ('.html', '.htm'):
+            import re
+            content = re.sub(r'<[^>]+>', ' ', content)
+            content = re.sub(r'\s+', ' ', content).strip()
+        
         end = offset + len(lines)
         start_line = offset + 1
         end_line = offset + len(lines)

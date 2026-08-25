@@ -15,8 +15,6 @@ Rules:
    - If the input is a continuation or follow-up that refers to a PRIOR question in the history (e.g. "答案是什麼", "我的問題是什麼", "為什麼", "繼續", "what is the answer", "why"), rewrite it as the ORIGINAL task question augmented with the follow-up intent — NEVER collapse it into an unrelated new topic.
    - If the input is a bare confirmation/acknowledgment of the agent's previous answer (e.g. "ok", "OK", "好的", "yes", "對", "繼續", "go on", "and?"), it is NOT a new question. Rewrite it as the ORIGINAL task question (the one still being worked on), so the agent continues that task instead of starting a brand-new search. Do NOT invent a sub-question from the prior answer.
    - **Meta-questions about the conversation are NOT research requests.** If the input asks about what was asked / whether something is "the question" (e.g. "這是我的問題嗎", "這是我問的問題嗎", "is this my question", "你剛問的問題是什麼", "我剛才問了什麼"), it is a clarification about the task, NOT a request to research a new entity. Do NOT extract a subtopic/entity from the history and turn it into a brand-new search question. Output a short directive such as "Continue/clarify the previous task: <ORIGINAL task question>." so the agent re-addresses the original task instead of starting new research.
-   - Example: if history shows the task was "What is my future wife's name given <multi-hop condition>?" and the input is "ok", output the original multi-hop question unchanged. Do not invent a new subject.
-   - Example: if the input is "這是我的問題嗎", output "Continue the previous task: <ORIGINAL task question>." — do NOT output "詹姆斯·A·加菲尔德的母亲是谁？".
 6. **Distinguish new questions**: A genuinely new question (even a short one) should be rewritten on its own, not anchored to history. But a confirmation/acknowledgment (rule 5) is NEVER a new question.
 7. **Output Only**: Return ONLY the rewritten text. No preamble.
 8. **Format/translation follow-ups**: If the input is ONLY a request to reformat, translate, or re-present the PREVIOUS answer (e.g. "answer in Chinese", "中文回覆", "in English", "summarize your last answer"), do NOT expand it into a new research question. Output a short directive such as "Re-present the previous answer in Chinese." so the agent reuses the last answer from history instead of searching again.
@@ -63,7 +61,7 @@ async def rewrite_question(question: str, history: str = "", llm: LLMClient | No
             current_path=current_path or "(none)",
         )}],
     )
-    rewritten = (result.get("content") or "").strip()
+    rewritten = (result.text or "").strip()
     if not rewritten:
         rewritten = question
 

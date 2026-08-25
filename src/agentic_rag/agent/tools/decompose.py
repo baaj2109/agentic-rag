@@ -4,12 +4,25 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 
+from pydantic import BaseModel, Field
+
+
+class SubResult(BaseModel):
+    """Result of one sub-question answered by a SubAgent."""
+    question: str = Field(description="The sub-question that was asked")
+    answer: str = Field(description="The concrete answer found, or empty string if not found")
+
+
+class DecomposeOutput(BaseModel):
+    """Structured output from the decompose tool."""
+    results: list[SubResult] = Field(description="Results for each sub-question")
+
 
 async def decompose(
     questions: str,
     file_search_path: str | None = None,
     on_status: Callable[[str], Awaitable[None]] | None = None,
-) -> str:
+) -> DecomposeOutput:
     """Break a multi-hop question into sub-questions, answer each independently.
 
     Each sub-question gets its own mini agent session with isolated context,
@@ -46,10 +59,10 @@ async def decompose(
                 parsed.append(line)
 
     if not parsed:
-        return "Error: no sub-questions provided."
+        return DecomposeOutput(results=[])
 
     colors = ["cyan", "magenta", "green", "yellow", "blue"]
-    results: list[str] = []
+    results: list[SubResult] = []
     # Keep a mutable copy so we can fill placeholders in remaining questions
     remaining = list(parsed)
 
@@ -65,7 +78,8 @@ async def decompose(
                 return None
 
             async def _fn(msg: str):
-                await on_status(f"[bold {c}]{l}[/bold {c}] {msg}")
+                # await on_status(f"[bold {c}]{l}[/bold {c}] {msg}")
+                await on_status(f"{l}: {msg}")
             return _fn
 
         # Pre-discover the relevant file so SubAgent doesn't have to search blind
@@ -75,7 +89,13 @@ async def decompose(
                 search_out = await file_search(entity, base_path=file_search_path)
                 top_file = _parse_top_file(search_out)
                 if top_file:
-                    sub_q = f'Read "{top_file}". {sub_q}'
+                    # Also pre-read the file content so SubAgent doesn't need to call read_file
+                    # (Ollama sometimes generates invalid tool call arguments for read_file)
+                    from agentic_rag.agent.tools.read_file import read_file
+                    import os
+                    full_path = os.path.join(file_search_path, top_file)
+                    file_content = await read_file(full_path, max_lines=60)
+                    sub_q = f'Here is the content of "{top_file}":\n\n{file_content}\n\n---\n\n{sub_q}'
             except Exception:
                 pass
 
@@ -84,18 +104,18 @@ async def decompose(
             on_status=_make_on_status(),
             label=label,
         )
-        answer = await agent.run(sub_q)
-        results.append(f"Sub-question {i + 1}: {sub_q}\n  → {answer}")
+        answer = await agent.run(sub_q, max_steps=12)
+        results.append(SubResult(question=sub_q, answer=answer))
 
         # After each sub-question, fill placeholders in remaining questions
         # from the answer just obtained (supports chained dependency).
         for j in range(i + 1, len(remaining)):
             remaining[j] = _fill_placeholders(remaining[j], answer)
 
-    summary = "\n\n".join(results)
     if on_status:
+        summary = "\n\n".join(f"Sub {i+1}: {r.question}\n  → {r.answer}" for i, r in enumerate(results))
         await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")
-    return summary
+    return DecomposeOutput(results=results)
 
 
 def _fill_placeholders(text: str, answer: str) -> str:

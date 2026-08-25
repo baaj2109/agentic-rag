@@ -16,9 +16,9 @@ def test_route_ends_when_answer_present():
     assert graph._route(state) == "__end__"
 
 
-def test_route_ends_when_max_steps_zero():
+def test_route_ends_when_remaining_steps_zero():
     graph = AgentGraph()
-    state = AgentState(question="test", max_steps=0)
+    state = AgentState(question="test", remaining_steps=0)
     assert graph._route(state) == "__end__"
 
 
@@ -31,13 +31,13 @@ def test_route_execute_tool():
     assert graph._route(state) == "execute_tool"
 
 
-def test_route_routes_content_to_execute_tool():
+def test_route_routes_content_to_reflect():
     graph = AgentGraph()
     state = AgentState(
         question="test",
         messages=[{"role": "assistant", "content": "I think..."}],
     )
-    assert graph._route(state) == "execute_tool"
+    assert graph._route(state) == "reflect"
 
 
 def test_route_ends_when_empty_messages():
@@ -56,11 +56,11 @@ def test_route_finished_takes_priority_over_tool_calls():
     assert graph._route(state) == "__end__"
 
 
-def test_route_max_steps_zero_with_tool_calls():
+def test_route_remaining_steps_zero_with_tool_calls():
     graph = AgentGraph()
     state = AgentState(
         question="test",
-        max_steps=0,
+        remaining_steps=0,
         messages=[{"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "retrieve", "arguments": "{}"}}]}],
     )
     assert graph._route(state) == "__end__"

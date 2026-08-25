@@ -111,7 +111,7 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
             temperature=0.0,
             max_tokens=64,
         )
-        parsed = _extract_json(result.get("content", ""))
+        parsed = _extract_json(result.text)
         if parsed is not None and "correct" in parsed:
             return 1.0 if bool(parsed["correct"]) else 0.0
     except Exception:

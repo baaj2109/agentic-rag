@@ -13,7 +13,7 @@ async def test_query_handles_dict_return():
         "retrieved_chunks": [],
         "answer": "",
         "finished": False,
-        "max_steps": 10
+        "remaining_steps": 10
     }
     graph._graph.ainvoke = AsyncMock(return_value=mock_state_dict)
 

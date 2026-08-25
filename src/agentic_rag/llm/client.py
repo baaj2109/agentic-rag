@@ -1,14 +1,100 @@
 from __future__ import annotations
 
+import json
 import time
 from functools import cache
-from typing import Any
+from typing import Any, TypeVar
 
 from openai import AsyncOpenAI as OpenAI
+from pydantic import BaseModel
 
 from agentic_rag.config import settings
 from agentic_rag.tracing import get_tracer
 from agentic_rag.utils import retry
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class ToolCall(BaseModel):
+    """A single tool/function call from the LLM."""
+    id: str = ""
+    name: str = ""
+    arguments: dict | str = ""
+
+
+class GenerateOutput(dict):
+    """Structured output from generate(). Dict-compatible for backward compatibility.
+
+    Attributes:
+        text: The LLM's text response.
+        tool_calls: List of ToolCall objects.
+        usage: Token usage dict.
+    """
+
+    def __init__(self, text: str = "", tool_calls: list[ToolCall] | None = None, usage: dict | None = None, **kwargs):
+        super().__init__(text=text, tool_calls=tool_calls or [], usage=usage, **kwargs)
+        self._text = text
+        self._tool_calls = tool_calls or []
+        self._usage = usage
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @text.setter
+    def text(self, value: str):
+        self._text = value
+        super().__setitem__("text", value)
+
+    @property
+    def tool_calls(self) -> list[ToolCall]:
+        return self._tool_calls
+
+    @tool_calls.setter
+    def tool_calls(self, value: list[ToolCall]):
+        self._tool_calls = value
+        super().__setitem__("tool_calls", value)
+
+    @property
+    def usage(self) -> dict | None:
+        return self._usage
+
+    @usage.setter
+    def usage(self, value: dict | None):
+        self._usage = value
+        super().__setitem__("usage", value)
+
+    def model_dump(self) -> dict:
+        """Return this completion in Chat Completions message format.
+
+        ``GenerateOutput`` is appended to the conversation history after every
+        agent turn.  That history is sent back to the provider on the next
+        turn, so it must be an assistant message rather than our convenient
+        internal ``text/name/arguments`` representation.  In particular,
+        OpenAI-compatible APIs require tool calls to be nested under
+        ``function`` and their arguments to be a JSON string.
+        """
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "content": self._text or None,
+        }
+        if self._tool_calls:
+            message["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": (
+                            tc.arguments
+                            if isinstance(tc.arguments, str)
+                            else json.dumps(tc.arguments, ensure_ascii=False)
+                        ),
+                    },
+                }
+                for tc in self._tool_calls
+            ]
+        return message
 
 
 def _debug_log(msg: str):
@@ -80,19 +166,20 @@ class LLMClient:
         tools: list[dict] | None = None,
         temperature: float = 0.3,
         max_tokens: int = 4096,
-    ) -> dict:
-        """Send a chat completion request and return the assistant response.
+        tool_choice: dict | str | None = None,
+    ) -> GenerateOutput:
+        """Send a chat completion request and return structured output.
 
         Args:
             messages: Chat messages in OpenAI format.
             tools: Tool definitions for function calling.
             temperature: Sampling temperature.
             max_tokens: Maximum tokens in the response.
+            tool_choice: Controls which tool is called.
 
         Returns:
-            dict with ``role``, ``content``, and optionally ``tool_calls``.
+            GenerateOutput with text, tool_calls, and usage.
         """
-        # 在 API 呼叫前建立 trace + generation observation
         trace = self._tracer.start_trace(
             "llm_call", input=messages, metadata={"provider": self.provider},
         )
@@ -111,21 +198,183 @@ class LLMClient:
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
-            result, usage = await self._generate_with_retry(**kwargs)
+            if tool_choice is not None:
+                kwargs["tool_choice"] = tool_choice
+
+            usage = None
+            if self.provider == "ollama":
+                extra = dict(kwargs.get("extra_body") or {})
+                extra["think"] = False
+                kwargs["extra_body"] = extra
+
+            if self.provider == "anthropic":
+                out, usage = await self._generate_anthropic(**kwargs)
+            else:
+                resp = await self._client.chat.completions.create(**kwargs)
+                msg = resp.choices[0].message
+
+                text = msg.content or ""
+                if not text and getattr(msg, "reasoning", None):
+                    text = msg.reasoning
+
+                tool_calls = []
+                if msg.tool_calls:
+                    tool_calls = [
+                        ToolCall(
+                            id=tc.id,
+                            name=tc.function.name,
+                            arguments=tc.function.arguments,
+                        )
+                        for tc in msg.tool_calls
+                    ]
+
+                usage = None
+                if resp.usage:
+                    usage = {
+                        "input": resp.usage.prompt_tokens,
+                        "output": resp.usage.completion_tokens,
+                        "total": resp.usage.total_tokens,
+                    }
+                _debug_log(f"LLM usage: {usage}")
+
+                out = GenerateOutput(text=text, tool_calls=tool_calls, usage=usage)
+
         except Exception as e:
-            _debug_log(f"LLM API failed after retries: {e}")
-            result = {"role": "assistant", "content": f"[LLM API error after retries: {e}]"}
+            _debug_log(f"tools: {tools}")
+            _debug_log(f"LLM API failed: {e}")
+            out = GenerateOutput(text=f"[LLM API error: {e}]")
             usage = None
 
-        if usage:
-            result["usage"] = usage
-
         if gen:
-            gen.end(output=result, usage=usage)
+            gen.end(output=out.model_dump(), usage=usage)
         if trace:
             trace.end()
 
-        return result
+        return out
+
+    async def generate_structured(
+        self,
+        messages: list[dict],
+        schema: type[T],
+        temperature: float = 0.0,
+        max_tokens: int = 256,
+    ) -> T | None:
+        """Generate structured output using provider-native mechanisms.
+
+        - OpenAI: uses responses.parse() (native structured output)
+        - Ollama/others: uses tool calling with forced tool_choice
+
+        Args:
+            messages: Chat messages in OpenAI format.
+            schema: Pydantic model class defining the output schema.
+            temperature: Sampling temperature.
+            max_tokens: Maximum tokens in the response.
+
+        Returns:
+            Parsed Pydantic model instance, or None on failure.
+        """
+        trace = self._tracer.start_trace(
+            "llm_call_structured", input=messages, metadata={"provider": self.provider},
+        )
+
+        # Try responses.parse() for OpenAI
+        if self.provider == "openai":
+            try:
+                response = await self._client.responses.parse(
+                    model=self.model,
+                    input=messages,
+                    text_format=schema,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+                result = response.output_parsed
+                if trace:
+                    trace.end(output={"parsed": str(result)[:300]})
+
+                _debug_log(f"""Structured output (responses.parse)\n
+                    messages: {messages}\n
+                    response: {response}\n""")
+                return result
+            except Exception as e:
+                _debug_log(f"responses.parse() failed, falling back to tool calling: {e}")
+
+        # Tool calling fallback for Ollama and other providers
+        try:
+            tool_name = "submit_result"
+            tool_def = {
+                "type": "function",
+                "function": {
+                    "name": tool_name,
+                    "description": "Submit the structured result. Call this tool with the answer fields.",
+                    "parameters": schema.model_json_schema(),
+                },
+            }
+            # Force tool_choice so the LLM must call the tool, not just talk about it
+            tool_choice = {"type": "function", "function": {"name": tool_name}}
+            # Ensure enough tokens for the LLM to reach the tool call
+            effective_max_tokens = max(max_tokens, 1024)
+            out = await self.generate(
+                messages,
+                tools=[tool_def],
+                temperature=temperature,
+                max_tokens=effective_max_tokens,
+                tool_choice=tool_choice,
+            )
+            content = out.text.strip()
+            tool_calls = out.tool_calls
+
+            if tool_calls:
+                # Extract arguments from the forced tool call
+                tc = tool_calls[0]
+                arguments_raw = tc.arguments if isinstance(tc.arguments, str) else json.dumps(tc.arguments)
+                parsed = schema.model_validate_json(arguments_raw)
+                if trace:
+                    trace.end(output={"parsed": str(parsed)[:300]})
+                _debug_log(f"""Structured output (tool calling)\n
+                    messages: {messages}\n
+                    tool_call_args: {arguments_raw}\n
+                    parsed: {parsed}\n""")
+                return parsed
+
+            # Ollama sometimes ignores tool_choice and outputs text directly.
+            # Try to construct the model from the text content.
+            if content:
+                import re
+                content_clean = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+                # Try JSON extraction from content
+                json_match = re.search(r'\{[^{}]*\}', content_clean)
+                if json_match:
+                    try:
+                        parsed = schema.model_validate_json(json_match.group(0))
+                        if trace:
+                            trace.end(output={"parsed": str(parsed)[:300]})
+                        _debug_log(f"Structured output (JSON from content): {parsed}")
+                        return parsed
+                    except Exception:
+                        pass
+                # Last resort: if content is short (likely a direct answer),
+                # try to construct the model with the text as the first string field
+                fields = schema.model_fields
+                if len(content_clean) <= 200 and len(fields) == 1:
+                    field_name = list(fields.keys())[0]
+                    try:
+                        parsed = schema(**{field_name: content_clean})
+                        if trace:
+                            trace.end(output={"parsed": str(parsed)[:300]})
+                        _debug_log(f"Structured output (text as single field): {parsed}")
+                        return parsed
+                    except Exception:
+                        pass
+
+            _debug_log(f"Structured output failed: no tool call and no JSON in content: {content[:200]}")
+            if trace:
+                trace.end(output={"error": "no tool call, no JSON"})
+            return None
+        except Exception as e:
+            _debug_log(f"Structured output tool calling failed: {e}")
+            if trace:
+                trace.end(output={"error": str(e)})
+            return None
 
     def _parse_raw_content(self, content: str) -> tuple[str, list[dict]]:
         """Parse JSON tool call from content.
@@ -283,88 +532,14 @@ class LLMClient:
 
         return None
 
-    @retry(attempts=3, delay=2.0)
-    async def _generate_with_retry(self, **kwargs) -> tuple[dict, dict | None]:
-        """Internal generation method with retry decorator."""
-        usage = None
-        if self.provider == "ollama":
-            kwargs = dict(kwargs)
-            extra = dict(kwargs.get("extra_body") or {})
-            extra["think"] = False
-            kwargs["extra_body"] = extra
-
-        if self.provider == "anthropic":
-            result, usage = await self._generate_anthropic(**kwargs)
-        else:
-            resp = await self._client.chat.completions.create(**kwargs)
-            msg = resp.choices[0].message
-
-            content = msg.content or ""
-            if not content and getattr(msg, "reasoning", None):
-                content = msg.reasoning
-            result = {"role": "assistant", "content": content}
-            if resp.usage:
-                usage = {
-                    "input": resp.usage.prompt_tokens,
-                    "output": resp.usage.completion_tokens,
-                    "total": resp.usage.total_tokens
-                }
-            _debug_log(f"LLM usage: {usage}")
-
-            tool_calls = []
-            if msg.tool_calls:
-                tool_calls = [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                    }
-                    for tc in msg.tool_calls
-                ]
-
-            # 沒有原生 tool_calls → 嘗試從文字內容解析 tool_call JSON 或 action envelope
-            if not tool_calls:
-                content, parsed_tool_calls = self._parse_raw_content(result["content"])
-                result["content"] = content
-                tool_calls = parsed_tool_calls
-
-            # 向後相容：解析舊版 action envelope（若模型仍輸出 JSON 信封）
-            if not tool_calls:
-                envelope = self._parse_action_envelope(result["content"])
-                if envelope and envelope.get("tool"):
-                    import json as _json
-                    import uuid as _uuid
-                    tool_calls = [{
-                        "id": str(_uuid.uuid4()),
-                        "type": "function",
-                        "function": {
-                            "name": envelope["tool"],
-                            "arguments": _json.dumps(envelope.get("args", {})),
-                        },
-                    }]
-                    result["tool_calls"] = tool_calls
-                    if envelope.get("stage") == "answer" and envelope.get("answer"):
-                        result["content"] = envelope["answer"]
-                    result["action"] = envelope
-                elif envelope and envelope.get("stage") == "answer" and envelope.get("answer"):
-                    result["content"] = envelope["answer"]
-                    result["action"] = envelope
-
-            if tool_calls:
-                result["tool_calls"] = tool_calls
-        return result, usage
-
-    async def _generate_anthropic(self, **kwargs) -> dict:
+    async def _generate_anthropic(self, **kwargs) -> tuple[GenerateOutput, dict]:
         """Anthropic-specific generation path.
-
-        Anthropic uses a separate system prompt and has no native function
-        calling support in this implementation.
 
         Args:
             **kwargs: Keyword arguments including model, messages, max_tokens, tools.
 
         Returns:
-            dict with ``role`` and ``content``.
+            Tuple of (GenerateOutput, usage dict).
         """
         # Anthropic 將 system prompt 從 messages 中分離出來
         messages = kwargs.pop("messages")
@@ -383,13 +558,13 @@ class LLMClient:
             create_kwargs["tools"] = tools
 
         resp = await self._client.messages.create(**create_kwargs)
-        content = resp.content[0].text if resp.content else ""
+        text = resp.content[0].text if resp.content else ""
         usage = {
             "input": resp.usage.input_tokens,
             "output": resp.usage.output_tokens,
             "total": resp.usage.output_tokens + resp.usage.input_tokens
         }
-        return {"role": "assistant", "content": content}, usage
+        return GenerateOutput(text=text, usage=usage), usage
 
 
 class EmbeddingClient:

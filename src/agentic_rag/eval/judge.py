@@ -96,7 +96,7 @@ async def judge_answer(
         temperature=0.0,
         max_tokens=1024,
     )
-    content = result.get("content", "")
+    content = result.text
 
     parsed = _extract_json(content)
     if parsed:

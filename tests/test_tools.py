@@ -62,7 +62,6 @@ async def test_tool_registry_definitions():
     assert "retrieve" in names
     assert "file_search" in names
     assert "calculator" in names
-    assert "web_search" in names
     assert "list_files" in names
     assert "read_file" in names
     assert "tree" in names

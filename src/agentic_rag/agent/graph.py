@@ -9,14 +9,21 @@ from pathlib import Path
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
 
+from pydantic import BaseModel, Field
+
 from agentic_rag.agent.prompts import SYSTEM_PROMPT, REFLECT_PROMPT, PROMPT_COMPACTION, PLANNER_PROMPT
 from agentic_rag.agent.rewrite import rewrite_question
-from agentic_rag.agent.tools import ToolRegistry
+from agentic_rag.agent.tools import ToolRegistry, DecomposeOutput
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
 from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
 from agentic_rag.tracing import get_tracer
+
+
+class CombinedAnswer(BaseModel):
+    """Structured output for combining decomposed sub-answers into a final answer."""
+    answer: str = Field(description="The final combined answer (a name, number, or short phrase). Empty string if not enough info.")
 
 
 def _parse_reflect_json(content: str) -> dict | None:
@@ -357,7 +364,7 @@ class AgentGraph:
             temperature=0.0,
             max_tokens=1024,
         )
-        summary = (result.get("content") or "").strip()
+        summary = (result.text or "").strip()
         if not summary:
             return messages
 
@@ -414,11 +421,7 @@ class AgentGraph:
                 "role": "assistant",
                 "content": best_effort,
                 "action": envelope,
-                "tool_calls": [{
-                    "id": "force_submit",
-                    "type": "function",
-                    "function": {"name": "submit_answer", "arguments": '{"answer": ' + __import__("json").dumps(best_effort) + "}"},
-                }],
+                "tool_calls": [{"id": "force_submit", "type": "function", "function": {"name": "submit_answer", "arguments": '{"answer": ' + __import__("json").dumps(best_effort) + "}"}}],
             }
             return self._build_state_update(state, {
                 "messages": list(state.messages) + [assistant_msg],
@@ -532,7 +535,7 @@ class AgentGraph:
             result = await self.llm.generate(messages, tools=tools)
 
         # 防呆機制：如果 LLM 回傳空內容或沒有呼叫工具，強制要求它呼叫工具
-        if not result.get("content", "").strip() and not result.get("tool_calls"):
+        if not result.text.strip() and not result.tool_calls:
             self._debug_log("agent_node", {}, {"retry": "empty response, forcing tool call"})
             retry_messages = list(messages) + [
                 {"role": "user", "content": "You MUST call a tool now. Do NOT respond with just text. Choose the most appropriate tool and call it."},
@@ -540,64 +543,57 @@ class AgentGraph:
             result = await self.llm.generate(retry_messages, tools=tools)
 
         # 二次防呆：如果還是空，退回到純文字生成（不帶 tools）
-        if not result.get("content", "").strip() and not result.get("tool_calls"):
+        if not result.text.strip() and not result.tool_calls:
             self._debug_log("agent_node", {}, {"retry": "empty again, falling back to text-only generation"})
             result = await self.llm.generate(messages, tools=None, temperature=0.5)
 
-        # 如果有文字內容但沒有 tool_calls，嘗試解析自定義格式
-        if not result.get("tool_calls") and result.get("content"):
-            content, parsed = self.llm._parse_raw_content(result["content"])
-            if parsed:
-                result["tool_calls"] = parsed
-                result["content"] = content
-
         # 結束 Langfuse span
         if think_span:
-            tc_info = result.get("tool_calls")
+            tc_info = result.tool_calls
             think_span.end(output={
-                "content_preview": result.get("content", "")[:200],
-                "tool_calls": [t["function"]["name"] for t in tc_info] if tc_info else None,
+                "content_preview": result.text[:200],
+                "tool_calls": [tc.name for tc in tc_info] if tc_info else None,
             })
 
         # 追蹤目前步驟是否已實際執行工具動作（跨 agent 多輪工作同一個步驟時保留）
-        had_tool = bool(result.get("tool_calls"))
-        content = result.get("content", "")
-        result["content"] = content.replace("[STEP_DONE]", "").strip()
+        had_tool = bool(result.tool_calls)
+        content = result.text
+        result.text = content.replace("[STEP_DONE]", "").strip()
         action = result.get("action")
         # 由結構化信封的 done 欄位決定步驟推進；若無信封則退回原本的
         # [STEP_DONE] / tool 啟發式（相容舊行為）。
         if action is not None:
             new_plan_index, new_step_results, new_step_worked, nudge = (
-                self._advance_plan_from_action(state, action, result.get("tool_calls") or [])
+                self._advance_plan_from_action(state, action, result.tool_calls or [])
             )
             # 把要顯示給使用者的訊息內容從原始 JSON 信封改成可讀文字：
             # answer 階段顯示答案本身；step/blocked 階段顯示 rationale（若有）。
             if action.get("stage") == "answer" and action.get("answer"):
-                result["content"] = str(action["answer"])
+                result.text = str(action["answer"])
             elif action.get("rationale"):
-                result["content"] = str(action["rationale"])
+                result.text = str(action["rationale"])
             else:
-                result["content"] = ""
+                result.text = ""
         else:
             new_plan_index, new_step_results, new_step_worked, nudge = (
                 self._advance_plan_on_step_done(state, content, had_tool)
             )
-        appended = [result]
+        appended = [result.model_dump()]
         if nudge:
             appended.append({"role": "user", "content": nudge})
             self._debug_log("agent_node", {}, {"step_done_blocked": True})
 
         self._debug_log("agent_node", {}, {
-            "content_preview": result.get("content", "")[:200],
-            "tool_calls": [t["function"]["name"] for t in result.get("tool_calls", [])],
+            "content_preview": result.text[:200],
+            "tool_calls": [tc.name for tc in result.tool_calls],
             "plan_index": new_plan_index,
         })
 
-        has_tool_calls = bool(result.get("tool_calls"))
-        has_content = bool(result.get("content", "").strip())
+        has_tool_calls = bool(result.tool_calls)
+        has_content = bool(result.text.strip())
         # 無 tool_calls 但有內容 → 是文字回答，設 answer+awaiting_verification 讓 reflect 把關
         if not has_tool_calls and has_content and not state.finished:
-            result_text = result.get("content", "").strip()
+            result_text = result.text.strip()
             update = {
                 "messages": messages + appended,
                 "answer": result_text,
@@ -679,9 +675,10 @@ class AgentGraph:
             return END
         if state.remaining_steps <= 0:
             return END
-        # auto_decompose 已跑過但 reflect 拒絕 → agent 無法改進答案（它看不見
-        # sub-answer 細節），只會 flail 浪費步數。直接 END 保留已有答案。
-        if state.auto_decompose_count > 0 and state.reflect_failures >= 1:
+        # auto_decompose 已跑過但 reflect 拒絕 → agent 看不見 sub-answer 細節，
+        # 但如果 decompose 路徑有 sub-questions，允許重新 decompose（最多 2 次）。
+        # 超過 2 次 decompose 仍被拒，才直接 END。
+        if state.auto_decompose_count >= 2 and state.reflect_failures >= 1:
             return END
         # 失敗 3 次以上，強制結束（避免 think-reflect 無限循環）
         if state.reflect_failures >= 3:
@@ -888,7 +885,7 @@ class AgentGraph:
             # 導致解析失敗，故放寬上限讓它有空間輸出最終的編號清單。
             max_tokens=2048,
         )
-        steps = self._parse_plan(result.get("content", ""))
+        steps = self._parse_plan(result.text)
 
         self._debug_log("plan", {}, {"result": result, "steps": steps})
         if self.on_status:
@@ -896,7 +893,7 @@ class AgentGraph:
                 await self.on_status("Plan:\n" + "\n".join(f"  {i+1}. {s}" for i, s in enumerate(steps)))
             else:
                 # Plan parsing failed — show raw output for debugging
-                raw = result.get("content", "").strip()
+                raw = result.text.strip()
                 if raw:
                     await self.on_status("Plan (raw):\n" + raw[:500])
 
@@ -935,11 +932,12 @@ class AgentGraph:
         if self.on_status:
             await self.on_status("Executing decompose...")
         from agentic_rag.agent.tools.decompose import decompose
-        result = await decompose(
+        decompose_result = await decompose(
             questions=json.dumps(sub_questions),
             file_search_path=state.file_search_path,
             on_status=self.on_status,
         )
+        self._debug_log("auto_decompose_result", {"sub_questions": sub_questions}, {"result": decompose_result.model_dump()})
         new_index = state.plan_index
         for step in state.plan[state.plan_index:]:
             if not re.match(r"[-*\d]*\.?\s*[Ss]ub-question\s+\d+\s*:", step.strip()):
@@ -947,14 +945,15 @@ class AgentGraph:
             new_index += 1
         if self.on_status:
             await self.on_status("Combining sub-answers...")
-        combined_answer = await self._combine_decomposed(result, state.question)
+        combined_answer = await self._combine_decomposed(decompose_result, state.question)
+        self._debug_log("auto_decompose_combined", {}, {"combined_answer": combined_answer})
         return self._build_state_update(state, {
             "auto_decompose_count": state.auto_decompose_count + 1,
             "messages": [{
                 "role": "tool",
                 "tool_call_id": "auto_decompose",
                 "name": "decompose",
-                "content": result,
+                "content": json.dumps(decompose_result.model_dump(), ensure_ascii=False),
             }],
             "answer": combined_answer,
             "awaiting_verification": True,
@@ -962,50 +961,61 @@ class AgentGraph:
             "remaining_steps": state.remaining_steps - 1,
         })
 
-    async def _combine_decomposed(self, decompose_result: str, question: str) -> str:
-        """Use the LLM to combine decomposed sub-answers into a final answer.
+    async def _combine_decomposed(self, decompose_result: 'DecomposeOutput', question: str) -> str:
+        """Combine decomposed sub-answers into a final answer using structured output.
 
         Args:
-            decompose_result: Raw output from the decompose tool.
+            decompose_result: Structured output from the decompose tool.
             question: The original user question.
 
         Returns:
             str: A combined final answer.
         """
+        # Build a clean facts list from structured data
+        facts_lines = []
+        for i, r in enumerate(decompose_result.results, 1):
+            facts_lines.append(f"Sub-question {i}: {r.question}\n  Answer: {r.answer}")
+        facts = "\n\n".join(facts_lines)
+
         prompt = (
-            "You are given a multi-hop question and the results of researching "
-            "each sub-part independently. Combine the sub-results into a single "
-            "concise answer to the original question.\n\n"
-            f"Original question: {question}\n\n"
-            f"Sub-results:\n{decompose_result}\n\n"
-            "CRITICAL INSTRUCTIONS:\n"
-            "1. The sub-results may be INCORRECT or misinterpret the question — "
-            "verify each one against the original question.\n"
-            '2. "holder of [competition]" means the reigning champion (most recent '
-            "winner), NOT the host or whether a tournament was held in a given year.\n"
-            "3. Time anchoring: The question may reference a specific point in time "
-            '(e.g., "the last time X happened"). The answer must be about facts true '
-            "at THAT point in time, not about the present or the question date.\n"
-            "4. The sub-results may only PARTIALLY answer the question (e.g. only "
-            "provide a year). If so, use your own knowledge to complete the answer "
-            "rather than reporting the partial result alone.\n\n"
-            "STRICT OUTPUT FORMAT — the very first thing you output must be the answer:\n"
-            "- The answer is a name → output JUST the name, e.g. 'Jane Ballou'\n"
-            "- The answer is a number/date → output JUST the number, e.g. '2021'\n"
-            "- The answer is a short phrase → output JUST that phrase\n"
-            "- BAD: 'Let me break this down step by step...'\n"
-            "- BAD: 'Okay, let's tackle this question...'\n"
-            "- BAD: 'First, I need to analyze...'\n"
-            "- BAD: Any <think> block or reasoning\n"
-            "Do NOT explain. Do NOT justify. Do NOT think out loud. "
-            "The answer is the first non-empty line you output."
+            "Combine the sub-answers below into a FINAL answer for the question.\n\n"
+            f"Facts:\n{facts}\n\n"
+            f"Question: {question}\n\n"
+            "CRITICAL RULES:\n"
+            "1. Output ONLY the final answer (a name, number, or short phrase).\n"
+            "2. Do NOT explain your reasoning. Do NOT repeat the question.\n"
+            "3. If a sub-answer says 'not found' or 'not confirmed', "
+            "the final answer MUST also say that part is not confirmed.\n"
+            "4. Do NOT use your own knowledge to fill in missing facts."
         )
-        resp = await self.llm.generate(
-            [{"role": "system", "content": prompt}],
+        self._debug_log("combine_prompt", {"question": question}, {"facts": facts[:500], "prompt_len": len(prompt)})
+
+        # Try structured output with retries
+        for attempt in range(3):
+            result = await self.llm.generate_structured(
+                [{"role": "user", "content": prompt}],
+                schema=CombinedAnswer,
+            )
+            if result is not None and result.answer:
+                self._debug_log("combine_result", {}, {"result": f"structured: {result.answer}"})
+                return result.answer
+
+        # Fallback: plain text extraction
+        result = await self.llm.generate(
+            [{"role": "user", "content": prompt}],
             temperature=0.0,
-            max_tokens=512,
+            max_tokens=200,
         )
-        return resp.get("content", "").strip() or "Unable to determine the answer."
+        raw = result.text.strip()
+        answer = raw.split("\n")[0].strip()
+        answer = answer.strip("*").strip('"').strip("'").strip(".")
+        for prefix in ["Answer: ", "answer: ", "The answer is ", "the answer is "]:
+            if answer.lower().startswith(prefix.lower()):
+                answer = answer[len(prefix):]
+        if answer and len(answer) < 200:
+            self._debug_log("combine_result", {}, {"result": f"fallback: {answer}"})
+            return answer
+        return "Unable to determine the answer."
 
     def _format_plan_section(self, plan: list[str], plan_index: int, step_results: list[str] | None = None) -> str:
         """Build the plan section string with dynamic markers for the system prompt.
@@ -1164,7 +1174,7 @@ class AgentGraph:
 
         Args:
             state: Current agent state.
-            action: Normalized envelope from ``LLMClient._parse_action_envelope``.
+            action: Action dict with stage, tool, args, done, answer, rationale fields.
             tool_calls: Tool calls emitted this turn (to verify actual activity).
 
         Returns:
@@ -1263,8 +1273,8 @@ class AgentGraph:
             dict: Updated state with answer acceptance or rejection + feedback.
         """
         # 防呆：如果答案中包含工具調用特徵碼，說明 agent 還沒跑完工具就想結束
-        _, parsed_tools = self.llm._parse_raw_content(candidate_answer)
-        if parsed_tools:
+        _has_tool_syntax = any(marker in candidate_answer for marker in ['{"tool_call":', '"name":', '"arguments":', 'file_search', 'read_file'])
+        if _has_tool_syntax and len(candidate_answer) > 50:
             return {
                 "messages": list(state.messages) + [{
                     "role": "system",
@@ -1272,7 +1282,7 @@ class AgentGraph:
                 }],
                 "answer": "",
                 "finished": False,
-                "reflect_failures": state.reflect_failures + 1,  # 累計失敗次數，用於中斷 think-reflect 循環
+                "reflect_failures": state.reflect_failures + 1,
                 "remaining_steps": state.remaining_steps - 1,
                 "file_search_path": state.file_search_path,
             }
@@ -1283,6 +1293,13 @@ class AgentGraph:
         _a = candidate_answer.strip()
         _a_lower = _a.lower()
         _multi_part = " and " in _q and len(_q) > 50
+        self._debug_log("verify_heuristic", {}, {
+            "question": question,
+            "answer": _a,
+            "multi_part": _multi_part,
+            "answer_len": len(_a),
+            "candidate_answer": candidate_answer
+        })
         if _multi_part:
             # 將問題在 "and" 處切分，檢查答案是否提到兩半的關鍵詞
             _halves = _q.split(" and ")
@@ -1333,9 +1350,9 @@ class AgentGraph:
                         "file_search_path": state.file_search_path,
                     }
 
-        # 如果 agent 沒檢索過任何 chunks，表示答案純靠初始 context，
-        # 沒有參考資料可驗證，直接接受（避免 reflect 因空 chunks 而無限期重試）
-        if not state.retrieved_chunks:
+        # 如果 agent 沒檢索過任何 chunks，且不是 decompose 路徑，
+        # 表示答案純靠初始 context，沒有參考資料可驗證，直接接受
+        if not state.retrieved_chunks and state.auto_decompose_count == 0:
             return self._build_state_update(state, {
                 "answer": candidate_answer,
                 "finished": True,
@@ -1367,13 +1384,14 @@ class AgentGraph:
                 chunks=chunks_text or "(none retrieved)",
             )
             reflect_span = self._current_trace.span("reflect", input={"question": question}) if self._current_trace else None
+            self._debug_log("reflect_llm_call", {"question": question, "answer": candidate_answer, "chunks_len": len(chunks_text)}, {})
             result = await self.llm.generate(
                 [{"role": "system", "content": prompt}],
                 temperature=0.0,
                 max_tokens=512,
             )
-            self._debug_log("reflect_result", {}, result)
-            content = result.get("content", "")
+            self._debug_log("reflect_result", {}, {"content_len": len(result.text), "content_preview": result.text[:300]})
+            content = result.text
 
         # --- JSON structured parsing (primary) ---
         scores = _parse_reflect_json(content)
@@ -1482,7 +1500,11 @@ class AgentGraph:
             bool: True if the last message has a matching tool call.
         """
         for tc in (state.messages[-1].get("tool_calls", []) if state.messages else []):
-            if tc["function"]["name"] == name:
+            if isinstance(tc, dict):
+                tc_name = tc.get("function", {}).get("name") if "function" in tc else tc.get("name")
+            else:
+                tc_name = getattr(tc, "name", None)
+            if tc_name == name:
                 return True
         return False
 
@@ -1549,6 +1571,19 @@ class AgentGraph:
             return f"{label}: {detail}{line_range}{postfix}"
         return f"{label}{postfix}"
 
+    @staticmethod
+    def _format_search_result_summary(output: str) -> str:
+        lines = output.split("\n")
+        match_lines = []
+        for line in lines:
+            if re.match(r"^.+:\d+:", line):
+                match_lines.append(line)
+        if not match_lines:
+            return ""
+        show = match_lines[:5]
+        if len(match_lines) > 5:
+            show.append(f"  ... +{len(match_lines) - 5} more")
+        return "\n".join(show)
 
     async def _execute_tool(self, state: AgentState) -> dict:
         """Execute all tool calls in the last message and collect results.
@@ -1585,14 +1620,26 @@ class AgentGraph:
         path_confirmed_for = state.path_confirmed_for
         blocked_base_path = state.blocked_base_path
 
-        # 逐一執行 message 中的所有 tool_calls
         for tc in tool_calls:
-            fn = tc["function"]
-            name = fn["name"]
+            if isinstance(tc, dict):
+                # Handle both OpenAI format ({"function": {"name": ...}}) and flattened ToolCall format ({"name": ...})
+                if "function" in tc:
+                    fn = tc["function"]
+                    name = fn["name"]
+                    raw_args = fn.get("arguments", "{}")
+                else:
+                    name = tc.get("name")
+                    raw_args = tc.get("arguments", "{}")
+            else:
+                name = getattr(tc, "name", None)
+                raw_args = getattr(tc, "arguments", "{}")
+
+            if not name:
+                continue
+
             self._debug_log("execute_tool", {"tool": name, "finished": state.finished, "remaining_steps": state.remaining_steps}, {})
 
             try:
-                raw_args = fn.get("arguments", "{}")
                 if not raw_args:
                     raw_args = "{}"
                 arguments = json.loads(raw_args)
@@ -1765,6 +1812,12 @@ class AgentGraph:
             # 結束 Langfuse span
             if tool_span:
                 tool_span.end(output={"result_preview": output[:300]})
+
+            # file_search 結果摘要：顯示前幾行含行號的匹配內容到 chatlog
+            if name == "file_search" and self.on_status and output and not output.startswith("Error"):
+                summary = self._format_search_result_summary(output)
+                if summary:
+                    await self.on_status(summary)
 
             # 動態更新工作路徑
             if name == "set_base_path" and not output.startswith("Error"):

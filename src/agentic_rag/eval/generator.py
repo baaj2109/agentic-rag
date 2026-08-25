@@ -206,7 +206,7 @@ async def generate_benchmark(
         temperature=0.7,
         max_tokens=4096,
     )
-    content = result.get("content", "")
+    content = result.text
 
     # 逐行解析 JSON，跳過空白行與程式碼圍欄標記
     items = []

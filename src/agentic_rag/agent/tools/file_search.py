@@ -58,7 +58,7 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
     def _rg_args(extra: list[str] | None = None) -> list[str]:
         cmd = [
             "rg", "--color", "never", "--no-ignore", "--ignore-case",
-            "--max-columns", "500",  # 防止長行消耗過多資源
+            "--max-columns", "8000",  # 限制行寬防止過度消耗，但要夠大以保留 HTML 行內容
             # 排除建置產出和第三方套件目錄，避免雜訊
             "--glob", "!**/node_modules/**",
             "--glob", "!**/__pycache__/**",
@@ -147,8 +147,42 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         if len(compact_output) > COMPACT_LIMIT:
             compact_output = compact_output[:COMPACT_LIMIT] + "\n\n... (results truncated)"
 
+        # Strip HTML tags for .html/.htm files in compact output
+        import re as _re_html_compact
+        def _strip_html_compact(line: str) -> str:
+            """Strip HTML tags from compact search result lines."""
+            # Match various formats with optional leading whitespace
+            m = _re_html_compact.match(r'^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$', line)
+            if m:
+                indent, fname, lineno, content = m.groups()
+                if Path(fname).suffix.lower() in ('.html', '.htm'):
+                    content = _re_html_compact.sub(r'<[^>]+>', ' ', content)
+                    content = _re_html_compact.sub(r'\s+', ' ', content).strip()
+                    return f"{indent}{fname}:{lineno}:{content}"
+            return line
+        
+        compact_output = "\n".join(_strip_html_compact(line) for line in compact_output.split("\n"))
         return summary + "\n\n" + compact_output
 
     # Shorten the full output too
     shortened = "\n".join(_shorten_line(line) for line in output.split("\n"))
+    
+    # Strip HTML tags for .html/.htm files to improve LLM comprehension
+    import re as _re_html
+    def _strip_html_from_line(line: str) -> str:
+        """Strip HTML tags from a search result line while preserving format."""
+        # Match various formats:
+        # - filename:line_number:content
+        # - filename-line_number-content (ripgrep context)
+        # - (optional leading whitespace)
+        m = _re_html.match(r'^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$', line)
+        if m:
+            indent, fname, lineno, content = m.groups()
+            if Path(fname).suffix.lower() in ('.html', '.htm'):
+                content = _re_html.sub(r'<[^>]+>', ' ', content)
+                content = _re_html.sub(r'\s+', ' ', content).strip()
+                return f"{indent}{fname}:{lineno}:{content}"
+        return line
+    
+    shortened = "\n".join(_strip_html_from_line(line) for line in shortened.split("\n"))
     return summary + "\n\n" + shortened
