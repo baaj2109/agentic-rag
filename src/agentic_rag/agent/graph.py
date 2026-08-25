@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from typing import Callable, Awaitable
@@ -286,7 +287,7 @@ class AgentGraph:
             "plan_index","step_results","current_step_worked","reflect_failures","awaiting_verification","last_action","file_search_path",
             "input_queue","retrieved_chunks","allow_web_search",
             "path_confirmed_for","candidate_files","task_question",
-            "auto_decompose_count",
+            "auto_decompose_count","last_plan_hash","last_system_content_hash",
         }
         if unknown:
             self._debug_log("state_update", {}, {"unknown_fields": list(unknown)})
@@ -317,48 +318,65 @@ class AgentGraph:
                 parts.append(f"[{role}] {str(content)[:500]}")
         return "\n".join(parts)
 
-    async def _compact_messages(self, messages: list[dict]) -> list[dict]:
+    async def _compact_messages(self, messages: list[dict], query_context: str = "") -> list[dict]:
         """Summarize old messages to keep the context window manageable.
 
-        Args:
-            messages: Full list of messages.
+        Preserves the frozen prefix (system at [0], first user at [1]) by
+        reference — they are NEVER modified or recreated. Only the trajectory
+        between the prefix and recent messages is compacted into a summary.
 
-        Returns:
-            list[dict]: Compacted list of messages with a summary.
+        After compaction, the message structure is:
+          [0] system (immutable, same object)
+          [1] first user question (immutable, same object)
+          [2] Technical Findings Summary (new, frozen after creation)
+          [3+] recent trajectory (preserved) + new messages (appended)
         """
-        COMPACT_THRESHOLD = 15
-        KEEP_LATEST = 4
-        # 訊息量不多時不需要壓縮
+        COMPACT_THRESHOLD = 20
+        KEEP_RECENT = 6
+
         if len(messages) <= COMPACT_THRESHOLD:
             return messages
 
+        # --- Frozen prefix: system + first user (by reference, never copied) ---
         system = messages[0] if messages and messages[0].get("role") == "system" else None
-        # 始終保留最初的使用者問題，這是核心意圖
         first_user = None
         for m in messages:
             if m.get("role") == "user":
                 first_user = m
                 break
 
-        # 保留最新的Ｎ筆資料，確保 agent 還記得最近發生的事
-        latest = messages[-KEEP_LATEST:] if KEEP_LATEST else []
-        # 將中間的歷史訊息取出進行總結
-        to_compact = messages[1:-KEEP_LATEST] if system else messages[:-KEEP_LATEST]
-        # 排除已保留的 first_user
-        if first_user and first_user in to_compact:
-            to_compact = [m for m in to_compact if m is not first_user]
+        prefix_len = (1 if system else 0) + (1 if first_user else 0)
 
-        # 嘗試尋找上一次的摘要，用於累加知識
-        prev_summary = "(no previous summary)"
-        for m in reversed(messages):
+        # --- Find existing summary in trajectory (skip past prefix) ---
+        existing_summary = None
+        summary_end_idx = prefix_len  # default: no summary found
+        for i in range(prefix_len, len(messages)):
+            m = messages[i]
             if m.get("role") == "system" and "[Technical Findings Summary]" in (m.get("content") or ""):
-                prev_summary = m["content"].replace("[Technical Findings Summary]\n", "").strip()
+                existing_summary = m["content"].replace("[Technical Findings Summary]\n", "").strip()
+                summary_end_idx = i + 1
                 break
 
-        history = self._format_history(to_compact)
-        prompt = f"{PROMPT_COMPACTION}\n\n<previous-summary>\n{prev_summary}\n</previous-summary>\n\n## Conversation History\n{history}\n\n## Output\nSummary:"
+        # --- Split trajectory into [to_compact] and [recent] ---
+        recent = messages[-KEEP_RECENT:] if KEEP_RECENT else []
+        compact_end = len(messages) - len(recent)
+        to_compact = messages[summary_end_idx:compact_end]
 
-        # 呼叫 LLM 進行總結
+        # Skip if nothing to compact
+        if not to_compact:
+            return messages
+
+        # --- Build compaction prompt with query context and previous summary ---
+        history = self._format_history(to_compact)
+        query_block = f"<current_task>{query_context}</current_task>\n\n" if query_context else ""
+        prompt = (
+            f"{PROMPT_COMPACTION}\n\n"
+            f"{query_block}"
+            f"<previous-summary>\n{existing_summary or '(no previous summary)'}\n"
+            f"</previous-summary>\n\n"
+            f"## Conversation History\n{history}\n\n## Output\nSummary:"
+        )
+
         result = await self.llm.generate(
             [{"role": "user", "content": prompt}],
             temperature=0.0,
@@ -368,19 +386,20 @@ class AgentGraph:
         if not summary:
             return messages
 
-        # 組裝壓縮後的訊息列表：系統提示 + 初始意圖 + 歷史總結 + 最新對話
+        # --- Rebuild: frozen prefix + summary + recent trajectory ---
         compacted = []
         if system:
-            compacted.append(system)
+            compacted.append(system)       # Position 0: immutable
         if first_user:
-            compacted.append(first_user)
-        compacted.append({"role": "system", "content": f"[Technical Findings Summary]\n{summary}"})
-        compacted.extend(latest)
+            compacted.append(first_user)   # Position 1: immutable
+        compacted.append({"role": "system", "content": f"[Technical Findings Summary]\n{summary}"})  # Position 2
+        compacted.extend(recent)           # Positions 3+: preserved recent + new
 
         if settings.debug:
             print("\n─── [compaction] ───")
             print(f"  before: {len(messages)} messages")
             print(f"  after:  {len(compacted)} messages")
+            print(f"  compacted: {len(to_compact)} msgs, kept: {len(recent)} recent")
             print(f"  summary: {summary[:200]}…")
 
         return compacted
@@ -439,7 +458,7 @@ class AgentGraph:
             messages.append({"role": "user", "content": f"New task from queue: {next_task}"})
             # state.input_queue = updated_queue
 
-        # 1. 準備基礎 System Prompt (包含工具定義與策略)
+        # 1. Build system content (base prompt — no dynamic injection into system msg)
         system_content = SYSTEM_PROMPT
         if not state.allow_web_search:
             system_content = system_content.replace("| `web_search` | Current or external information not in local files |", "")
@@ -451,72 +470,106 @@ class AgentGraph:
                 "Use `file_search` and `list_files` to discover available files and APIs."
             )
 
-        # 2. 動態注入當前搜尋路徑
-        if state.file_search_path:
-            system_content += f"\n\nCURRENT_SEARCH_PATH: {state.file_search_path}\nAll file-related tool calls must be relative to this path."
+        # 2. Compute hashes for prefix stability and plan deduplication
+        system_hash = hashlib.md5(system_content.encode()).hexdigest()
+        current_plan_hash = hashlib.md5(json.dumps(state.plan).encode()).hexdigest() if state.plan else ""
 
-        # 2a. 動態注入「已發現的相關檔案」清單（確定性攤牌，降低弱模型導航負擔）
+        # 3. Determine if prefix needs rebuild (system content changed or first call)
+        prefix_changed = (
+            not messages
+            or messages[0].get("content", "") != system_content
+            or (state.last_system_content_hash and state.last_system_content_hash != system_hash)
+        )
+
+        if prefix_changed:
+            # Rebuild prefix (first call or system content changed)
+            user_question = state.rewritten_question or state.question
+
+            if not messages:
+                # First call — build initial context with KB info
+                doc_count = self.store.count()
+                if doc_count > 0:
+                    kb = f"The knowledge base contains {doc_count} document chunks. Use `retrieve` to search them."
+                    search_instruction = ""
+                elif state.allow_web_search:
+                    kb = "The knowledge base is empty. Use `web_search` if you need external information."
+                    search_instruction = ""
+                else:
+                    kb = "The knowledge base is empty. Use `file_search` to search local files."
+                    search_instruction = (
+                        "IMPORTANT: Web search is disabled. You must use `file_search` and `list_files` to find information locally.\n"
+                        "If the PDF/text content isn't indexed in the knowledge base, search source code files with `file_search`."
+                    )
+
+                full_content = f"{system_content}\n\n{kb}"
+                if search_instruction:
+                    full_content += f"\n\n{search_instruction}"
+
+                messages = [
+                    {"role": "system", "content": full_content},
+                    {"role": "user", "content": user_question},
+                ]
+            else:
+                # System content changed — rebuild prefix, keep trajectory
+                old_trajectory = messages[1:]
+                messages = [{"role": "system", "content": system_content}]
+                messages.append({"role": "user", "content": user_question})
+                messages.extend(old_trajectory)
+
+            new_plan_hash = ""  # Force fresh plan on prefix rebuild
+        else:
+            # Prefix is stable — track existing plan hash
+            new_plan_hash = state.last_plan_hash
+
+        # 4. Compact if needed (preserves frozen prefix positions 0, 1)
+        query_ctx = state.rewritten_question or state.question
+        messages = await self._compact_messages(messages, query_context=query_ctx)
+
+        # 5. Append plan if changed (dedup via hash — never modify existing messages)
+        if state.plan and current_plan_hash != new_plan_hash:
+            plan_text = self._format_plan_section(state.plan, state.plan_index, state.step_results)
+            messages.append({"role": "user", "content": plan_text})
+            new_plan_hash = current_plan_hash
+
+        # 6. Append dynamic context as trajectory messages (not in system prompt)
+        dynamic_context = []
+        if state.file_search_path:
+            dynamic_context.append(
+                f"[Context] CURRENT_SEARCH_PATH: {state.file_search_path}\n"
+                f"All file-related tool calls must be relative to this path."
+            )
         if state.candidate_files:
             files_block = "\n".join(f"  - {f}" for f in state.candidate_files)
-            system_content += (
-                f"\n\nRELEVANT FILES FOUND IN THE KNOWLEDGE BASE (prefer these for "
-                f"file_search / read_file):\n{files_block}"
+            dynamic_context.append(
+                f"[Context] RELEVANT FILES FOUND IN THE KNOWLEDGE BASE "
+                f"(prefer these for file_search / read_file):\n{files_block}"
             )
 
-        # 2b. 附加 system_prompt_suffix (不受 question rewrite 影響)
+        # Runtime status bar (code-maintained, not LLM-generated)
+        MAX_STEPS = 40
+        used_steps = MAX_STEPS - state.remaining_steps
+        status_parts = [f"[Context] PROGRESS: step {used_steps}/{MAX_STEPS}"]
+        if state.plan:
+            plan_total = len(state.plan)
+            status_parts.append(f"plan step {state.plan_index + 1}/{plan_total}")
+        tools_used = set()
+        for m in messages:
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                for tc in m["tool_calls"]:
+                    tools_used.add(tc["function"]["name"])
+        if tools_used:
+            status_parts.append(f"tools used: {', '.join(sorted(tools_used))}")
+        dynamic_context.append(" | ".join(status_parts))
+
         suffix = getattr(self, "_system_prompt_suffix", None)
         if suffix:
-            system_content += f"\n\n{suffix}"
+            dynamic_context.append(f"[Context] {suffix}")
 
-        # 3. 組裝訊息 (處理首次呼叫與後續維護)
-        if not messages:
-            # --- 首次呼叫：組裝知識庫提示 ---
-            doc_count = self.store.count()
-            if doc_count > 0:
-                kb = f"The knowledge base contains {doc_count} document chunks. Use `retrieve` to search them."
-                search_instruction = ""
-            elif state.allow_web_search:
-                kb = "The knowledge base is empty. Use `web_search` if you need external information."
-                search_instruction = ""
-            else:
-                kb = "The knowledge base is empty. Use `file_search` to search local files."
-                search_instruction = (
-                    "IMPORTANT: Web search is disabled. You must use `file_search` and `list_files` to find information locally.\n"
-                    "If the PDF/text content isn't indexed in the knowledge base, search source code files with `file_search`."
-                )
-
-            full_content = f"{system_content}\n\n{kb}"
-            if search_instruction:
-                full_content += f"\n\n{search_instruction}"
-
-            user_question = state.rewritten_question or state.question
-            messages = [
-                {"role": "system", "content": full_content},
-                {"role": "user", "content": user_question},
-            ]
-        elif messages[0]["role"] == "system":
-            # --- 後續呼叫：確保 System Prompt 更新為最新 ---
-            # 保留原有 KB/search_instruction 結構，僅更新 system_content 部分
-            old_system = messages[0]["content"]
-            # 先移除上一輪動態注入的區塊（CURRENT_SEARCH_PATH / RELEVANT FILES），
-            # 避免相同區塊在多次呼叫中重複累積
-            old_system = re.sub(r"\n\nRELEVANT FILES FOUND IN THE KNOWLEDGE BASE.*$", "", old_system, flags=re.DOTALL)
-            old_system = re.sub(r"\n\nCURRENT_SEARCH_PATH:.*$", "", old_system, flags=re.DOTALL)
-            # 這是簡易的替換，假設 SYSTEM_PROMPT 是前綴
-            new_system = old_system.replace(SYSTEM_PROMPT.split("##")[0], system_content.split("##")[0])
-            messages[0]["content"] = new_system
-
-        # 如果歷史訊息過長，進行壓縮摘要
-        messages = await self._compact_messages(messages)
-
-        # 注入當前 plan 狀態 — 作為獨立 user message 讓 agent 看到
-        if state.plan:
-            plan_text = self._format_plan_section(state.plan, state.plan_index, state.step_results)
-            # 先移除舊的 plan message（如果有的話）
-            messages = [m for m in messages if not (m.get("role") == "user" and "## Current Plan" in m.get("content", ""))]
-            # 在 system message 之後、第一個 user 問題之前插入 plan
-            insert_idx = 1  # system message 之後
-            messages.insert(insert_idx, {"role": "user", "content": plan_text})
+        # Append only if not already in recent messages (dedup)
+        recent_contents = [m.get("content", "") for m in messages[-8:]]
+        for ctx in dynamic_context:
+            if ctx not in recent_contents:
+                messages.append({"role": "user", "content": ctx})
 
         # 取得工具定義，按權限過濾 web_search
         tools = self.tools.get_definitions()
@@ -603,6 +656,8 @@ class AgentGraph:
                 "step_results": new_step_results,
                 "current_step_worked": new_step_worked,
                 "last_action": action,
+                "last_plan_hash": new_plan_hash,
+                "last_system_content_hash": system_hash,
             }
         else:
             update = {
@@ -612,6 +667,8 @@ class AgentGraph:
                 "step_results": new_step_results,
                 "current_step_worked": new_step_worked,
                 "last_action": action,
+                "last_plan_hash": new_plan_hash,
+                "last_system_content_hash": system_hash,
             }
         return self._build_state_update(state, update)
 
@@ -844,7 +901,7 @@ class AgentGraph:
         # 這類輸入抽不出可檢索關鍵字，重新規劃只會產生雜訊。
         if self._is_trivial_input(state.rewritten_question or state.question):
             self._debug_log("plan", {"skipped": "trivial input"}, {})
-            return self._build_state_update(state, {"plan": [], "plan_index": 0, "step_results": [], "current_step_worked": False})
+            return self._build_state_update(state, {"plan": [], "plan_index": 0, "step_results": [], "current_step_worked": False, "last_plan_hash": ""})
 
         if self.on_status:
             await self.on_status("Agent planning...")
@@ -911,7 +968,7 @@ class AgentGraph:
         else:
             new_task = state.question if state.task_question is None else state.task_question
 
-        return self._build_state_update(state, {"plan": steps, "plan_index": 0, "task_question": new_task, "step_results": [], "current_step_worked": False})
+        return self._build_state_update(state, {"plan": steps, "plan_index": 0, "task_question": new_task, "step_results": [], "current_step_worked": False, "last_plan_hash": ""})
 
     async def _auto_decompose(self, state: AgentState) -> dict:
         """Run decompose automatically when the plan requires it.

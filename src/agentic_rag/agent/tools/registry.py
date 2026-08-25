@@ -54,7 +54,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "retrieve",
-                    "description": "Search indexed documents (PDFs, markdown, text) by semantic meaning. Use for questions about concepts, summaries, or explanations found in documentation. NOT suitable for finding code structure, route definitions, class/function signatures, or API endpoints — use file_search instead.",
+                    "description": "Search indexed documents (PDFs, markdown, text) by SEMANTIC meaning — finds concepts, summaries, explanations. Use for questions like 'what is X', 'how does Y work', 'summarize Z'. NOT suitable for finding code structure, route definitions, class/function signatures, or API endpoints — use file_search instead. Batch: call once per query; combine multiple semantic aspects in a single query string.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -71,7 +71,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "file_search",
-                    "description": "Search file contents using ripgrep (regex supported). This is the RIGHT tool for BOTH code and factual text lookups. Use it as your FIRST step for factual questions — e.g. a person's mother, maiden name, birth date, or any specific fact in a Wikipedia/article text file. It returns every matching line WITH its line number and 2 lines of surrounding context, which usually contains the answer directly, so you often do NOT need to read the whole file afterward. Examples: file_search('Harriet Lane mother'), file_search('Garfield Ballou'), file_search('def get_').",
+                    "description": "Search file contents using ripgrep (regex supported). This is the RIGHT tool for BOTH code and factual text lookups. Use it as your FIRST step for factual questions — e.g. a person's mother, maiden name, birth date, or any specific fact in a Wikipedia/article text file. It returns every matching line WITH its line number and 2 lines of surrounding context, which usually contains the answer directly, so you often do NOT need to read the whole file afterward. Examples: file_search('Harriet Lane mother'), file_search('Garfield Ballou'), file_search('def get_'). Batch: call once per keyword; do NOT combine multiple unrelated keywords in one pattern.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -125,7 +125,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "list_files",
-                    "description": "List all files in a directory of the project. Defaults to the project root. Specify a subdirectory (e.g. 'src', 'docs') to list its contents.",
+                    "description": "List all files in a directory of the project. Defaults to the project root. Specify a subdirectory (e.g. 'src', 'docs') to list its contents. Use this BEFORE file_search when you don't know exact filenames — it reveals the directory structure so you can pick the right file to search in.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -158,7 +158,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "decompose",
-                    "description": "Break a multi-hop question into independent sub-questions, answer each with a dedicated mini-agent, and return all results. Use this when the question requires multiple separate facts (e.g. 'find X and Y, then combine'). Each sub-question gets its own isolated agent — no cross-contamination, no confusion. Pass sub-questions as a JSON array of strings or one per line.",
+                    "description": "Break a multi-hop question into independent sub-questions, answer each with a dedicated mini-agent, and return all results. Use this when the question requires multiple separate facts (e.g. 'find X and Y, then combine'). Each sub-question gets its own isolated agent — no cross-contamination, no confusion. Pass sub-questions as a JSON array of strings or one per line. After decompose returns, combine the results and call submit_answer immediately — do NOT re-search individually.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -175,7 +175,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "submit_answer",
-                    "description": "Provide the final answer. Call this when you have enough information.",
+                    "description": "Provide the final answer. Call this when you have enough information. NEVER return a summary or overview — only concrete facts (names, dates, numbers, short phrases). If the question asks 'who is X', the answer is a name, not a biography.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -272,7 +272,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "Read specific lines of a file. Prefer file_search first — it returns line numbers and context that usually already contain the answer. Only use read_file when you need more context than file_search provided. ALWAYS set 'offset' to the line number reported by file_search to jump straight to the relevant section; NEVER read a file from line 1 sequentially (files can be thousands of lines long).",
+                    "description": "Read specific lines of a file. Prefer file_search first — it returns line numbers and context that usually already contain the answer. Only use read_file when you need more context than file_search provided. ALWAYS set 'offset' to the line number reported by file_search to jump straight to the relevant section; NEVER read a file from line 1 sequentially (files can be thousands of lines long). Batch: read multiple sections of the same file by calling once per section with different offsets.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -297,7 +297,7 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "markitdown",
-                    "description": "Convert a non-text file (PDF, DOCX, XLSX, PPTX, image, HTML, etc.) to Markdown using MarkItDown and save it to the temp folder. Use this when read_file fails with a UTF-8 decode error, or when you explicitly need to extract text from a binary/document file.",
+                    "description": "Convert a non-text file (PDF, DOCX, XLSX, PPTX, image, HTML, etc.) to Markdown using MarkItDown and save it to the temp folder. Use this ONLY when read_file fails with a UTF-8 decode error — try read_file first.",
                     "parameters": {
                         "type": "object",
                         "properties": {
