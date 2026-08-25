@@ -54,14 +54,11 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "retrieve",
-                    "description": "Search indexed documents (PDFs, markdown, text) by SEMANTIC meaning — finds concepts, summaries, explanations. Use for questions like 'what is X', 'how does Y work', 'summarize Z'. NOT suitable for finding code structure, route definitions, class/function signatures, or API endpoints — use file_search instead. Batch: call once per query; combine multiple semantic aspects in a single query string.",
+                    "description": "Semantic search of indexed documents. For concepts, summaries, explanations. NOT for code/structure — use file_search.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "Semantic search query",
-                            }
+                            "query": {"type": "string", "description": "Semantic search query"}
                         },
                         "required": ["query"],
                     },
@@ -71,18 +68,12 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "file_search",
-                    "description": "Search file contents using ripgrep (regex supported). This is the RIGHT tool for BOTH code and factual text lookups. Use it as your FIRST step for factual questions — e.g. a person's mother, maiden name, birth date, or any specific fact in a Wikipedia/article text file. It returns every matching line WITH its line number and 2 lines of surrounding context, which usually contains the answer directly, so you often do NOT need to read the whole file afterward. Examples: file_search('Harriet Lane mother'), file_search('Garfield Ballou'), file_search('def get_'). Batch: call once per keyword; do NOT combine multiple unrelated keywords in one pattern.",
+                    "description": "Regex search of file contents (ripgrep). Returns matching lines with line numbers + context. Use for factual lookups and code search. Search by SPECIFIC KEYWORD (e.g. 'Harriet Lane'), not long phrases.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "pattern": {
-                                "type": "string",
-                                "description": "Search pattern (regex supported, e.g. '@manager\\.route', 'def get_', 'class \\w+')",
-                            },
-                            "glob": {
-                                "type": "string",
-                                "description": "File glob pattern, e.g. '*.py', '*.md', '*.txt' (default: all files)",
-                            },
+                            "pattern": {"type": "string", "description": "Regex pattern (e.g. 'def get_', 'Harriet Lane')"},
+                            "glob": {"type": "string", "description": "File glob (e.g. '*.py', '*.md')"},
                         },
                         "required": ["pattern"],
                     },
@@ -92,14 +83,11 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "tree",
-                    "description": "Generate a detailed, visual hierarchical tree of directory structure. CALL THIS FIRST when exploring a new codebase or directory to understand the layout.",
+                    "description": "Show directory structure as a tree. Use first when exploring a new codebase.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "directory": {
-                                "type": "string",
-                                "description": "Subdirectory path relative to project root (optional).",
-                            }
+                            "directory": {"type": "string", "description": "Subdirectory (optional)"}
                         },
                     },
                 },
@@ -108,14 +96,11 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "calculator",
-                    "description": "Evaluate a mathematical expression",
+                    "description": "Evaluate a math expression",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "expression": {
-                                "type": "string",
-                                "description": "Math expression, e.g. '2 + 2' or 'sqrt(16)'",
-                            }
+                            "expression": {"type": "string", "description": "Math expression, e.g. '2+2'"}
                         },
                         "required": ["expression"],
                     },
@@ -125,47 +110,24 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "list_files",
-                    "description": "List all files in a directory of the project. Defaults to the project root. Specify a subdirectory (e.g. 'src', 'docs') to list its contents. Use this BEFORE file_search when you don't know exact filenames — it reveals the directory structure so you can pick the right file to search in.",
+                    "description": "List files in a directory. Use before file_search when unsure of filenames.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "directory": {
-                                "type": "string",
-                                "description": "Subdirectory to list (optional — defaults to project root)",
-                            }
+                            "directory": {"type": "string", "description": "Subdirectory (optional)"}
                         },
                     },
                 },
             },
-            # {
-            #     "type": "function",
-            #     "function": {
-            #         "name": "web_search",
-            #         "description": "Search the web for current information when local files are insufficient",
-            #         "parameters": {
-            #             "type": "object",
-            #             "properties": {
-            #                 "query": {
-            #                     "type": "string",
-            #                     "description": "Web search query",
-            #                 }
-            #             },
-            #             "required": ["query"],
-            #         },
-            #     },
-            # },
             {
                 "type": "function",
                 "function": {
                     "name": "decompose",
-                    "description": "Break a multi-hop question into independent sub-questions, answer each with a dedicated mini-agent, and return all results. Use this when the question requires multiple separate facts (e.g. 'find X and Y, then combine'). Each sub-question gets its own isolated agent — no cross-contamination, no confusion. Pass sub-questions as a JSON array of strings or one per line. After decompose returns, combine the results and call submit_answer immediately — do NOT re-search individually.",
+                    "description": "Split multi-hop question into independent sub-questions, answer each with isolated mini-agent. After results return, combine and call submit_answer.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "questions": {
-                                "type": "string",
-                                "description": "JSON array of sub-question strings, e.g. [\"What is the 15th first lady's mother's first name?\", \"What is Garfield's mother's maiden name?\"]",
-                            },
+                            "questions": {"type": "string", "description": "JSON array of sub-questions, e.g. [\"question1\", \"question2\"]"}
                         },
                         "required": ["questions"],
                     },
@@ -175,19 +137,12 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "submit_answer",
-                    "description": "Provide the final answer. Call this when you have enough information. NEVER return a summary or overview — only concrete facts (names, dates, numbers, short phrases). If the question asks 'who is X', the answer is a name, not a biography.",
+                    "description": "Submit final answer. Only concrete facts (names, dates, numbers). NEVER summaries.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "answer": {
-                                "type": "string",
-                                "description": "Your comprehensive final answer",
-                            },
-                            "sources": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "List of sources you referenced",
-                            },
+                            "answer": {"type": "string", "description": "Final answer"},
+                            "sources": {"type": "array", "items": {"type": "string"}, "description": "Sources referenced"},
                         },
                         "required": ["answer"],
                     },
@@ -197,14 +152,11 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "set_base_path",
-                    "description": "Change the base directory for all file operations. Use this when you need to explore a different project or if the user explicitly asks to switch directories. You must call `ask_user` first to confirm, then call this tool to perform the switch.",
+                    "description": "Change base directory for file operations. Call ask_user first to confirm.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Absolute path to the new base directory.",
-                            }
+                            "path": {"type": "string", "description": "Absolute path to new directory"}
                         },
                         "required": ["path"],
                     },
@@ -214,27 +166,14 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "ask_user",
-                    "description": "Ask the user a question to get permission, clarification, or missing information. Use this before performing sensitive operations like switching project directories. When asking for path-switching permission, also pass the target directory as the `path` parameter. Can provide a list of options for the user to select.",
+                    "description": "Ask user a question for permission or clarification. Use before switching directories.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "question": {
-                                "type": "string",
-                                "description": "The question to ask the user.",
-                            },
-                            "options": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Optional list of choices for the user to select from.",
-                            },
-                            "allow_other": {
-                                "type": "boolean",
-                                "description": "Whether to allow the user to input a custom response if options are provided.",
-                            },
-                            "path": {
-                                "type": "string",
-                                "description": "When asking for permission to switch directories, pass the target absolute path here.",
-                            },
+                            "question": {"type": "string", "description": "Question to ask"},
+                            "options": {"type": "array", "items": {"type": "string"}, "description": "Choice options"},
+                            "allow_other": {"type": "boolean", "description": "Allow custom input"},
+                            "path": {"type": "string", "description": "Target directory for path-switch permission"},
                         },
                         "required": ["question"],
                     },
@@ -244,25 +183,19 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "get_base_path",
-                    "description": "Get the current base directory used for file-based tool calls. CALL THIS whenever the user asks for the current path or directory. DO NOT attempt to find this information by reading source files like settings.py or config files.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {},
-                    },
+                    "description": "Get current base directory.",
+                    "parameters": {"type": "object", "properties": {}},
                 },
             },
             {
                 "type": "function",
                 "function": {
                     "name": "add_to_queue",
-                    "description": "Add a new task to the agent's input queue for sequential processing. Use this if you have multiple tasks and want to queue them up.",
+                    "description": "Queue a task for sequential processing.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "task": {
-                                "type": "string",
-                                "description": "The task description to be added to the queue.",
-                            }
+                            "task": {"type": "string", "description": "Task description"}
                         },
                         "required": ["task"],
                     },
@@ -272,22 +205,13 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "Read specific lines of a file. Prefer file_search first — it returns line numbers and context that usually already contain the answer. Only use read_file when you need more context than file_search provided. ALWAYS set 'offset' to the line number reported by file_search to jump straight to the relevant section; NEVER read a file from line 1 sequentially (files can be thousands of lines long). Batch: read multiple sections of the same file by calling once per section with different offsets.",
+                    "description": "Read file lines. Prefer file_search first — use read_file only for more context. Set 'offset' to the line number from file_search results.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Absolute or relative path to the file",
-                            },
-                            "max_lines": {
-                                "type": "integer",
-                                "description": "Maximum lines to read (default: 1000)",
-                            },
-                            "offset": {
-                                "type": "integer",
-                                "description": "Line number to start from (0-indexed, default: 0). Use after a truncated read to get the next chunk.",
-                            },
+                            "path": {"type": "string", "description": "File path"},
+                            "max_lines": {"type": "integer", "description": "Max lines (default 1000)"},
+                            "offset": {"type": "integer", "description": "Start line (0-indexed)"},
                         },
                         "required": ["path"],
                     },
@@ -297,14 +221,11 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "markitdown",
-                    "description": "Convert a non-text file (PDF, DOCX, XLSX, PPTX, image, HTML, etc.) to Markdown using MarkItDown and save it to the temp folder. Use this ONLY when read_file fails with a UTF-8 decode error — try read_file first.",
+                    "description": "Convert binary file (PDF/DOCX/etc) to Markdown. Only if read_file fails with decode error.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Absolute or relative path to the file to convert",
-                            },
+                            "path": {"type": "string", "description": "File path"}
                         },
                         "required": ["path"],
                     },
