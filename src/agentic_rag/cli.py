@@ -172,7 +172,7 @@ def chat(path: str | None = typer.Option(None, "--path", help="Directory path to
                             return response
 
                         graph.on_ask_user = handle_ask_user
-                        def handle_status(msg: str):
+                        async def handle_status(msg: str):
                             if msg.startswith("Plan:\n"):
                                 status.stop()
                                 console.print(f"\n[bold magenta]{msg}[/bold magenta]")
