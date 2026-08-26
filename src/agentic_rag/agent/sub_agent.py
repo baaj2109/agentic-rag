@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 
 from agentic_rag.agent.prompts import SYSTEM_PROMPT
 from agentic_rag.agent.tools.registry import ToolRegistry
+from agentic_rag.agent.tools.response import ToolResponse
 from agentic_rag.llm.client import LLMClient
 
 
@@ -87,11 +88,12 @@ class SubAgent:
                 # Other tool calls — execute them and continue
                 for tc in tool_calls:
                     try:
-                        output = await self.tools.execute(
+                        resp = await self.tools.execute(
                             tc.name,
                             json.loads(tc.arguments) if isinstance(tc.arguments, str) else tc.arguments,
                             file_search_path=self.file_search_path,
                         )
+                        output = resp.text if isinstance(resp, ToolResponse) else str(resp)
                     except Exception as e:
                         output = f"Error: {e}"
 

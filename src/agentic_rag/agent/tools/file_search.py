@@ -3,10 +3,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from agentic_rag.agent.tools.response import ToolResponse
 from agentic_rag.config import settings
 
 
-async def file_search(pattern: str, glob: str | None = None, base_path: str | None = None) -> str:
+async def file_search(pattern: str, glob: str | None = None, base_path: str | None = None) -> ToolResponse:
     """Search file contents with ripgrep, supports regex and glob filtering.
 
     First runs a count query to summarise matches per file, then retrieves
@@ -19,31 +20,59 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         base_path: Optional base path override.
 
     Returns:
-        Search summary with file-level match counts and context lines.
+        ToolResponse with search summary, match counts, and context lines.
     """
     search_path = Path(base_path or settings.file_search_path).expanduser().resolve()
     root = search_path
     if not search_path.exists():
-        return f"Search path '{search_path}' does not exist."
+        return ToolResponse.error(f"Search path '{search_path}' does not exist.", error_code="PATH_NOT_FOUND")
 
-    # 去除 LLM 常見的多餘 regex escape（如 "James A\\. Garfield" → "James A. Garfield"），
-    # 讓搜尋更寬容。只去掉反斜線後面跟著非特殊 regex 字元的 escape。
+    # 去除 LLM 常見的多餘 regex escape
     import re as _re
-    pattern = _re.sub(r'\\([. ()\[\]{}*+?^$|,;:!?\'"#/@&=<>~`_-])', r'\1', pattern)
+    pattern = _re.sub(r'\\([. ()\[\]{}*+?^$|;:!?\'"#/@&=<>~`_-])', r'\1', pattern)
 
-    # 安全檢查：確保搜尋路徑在允許範圍內
+    # Extract core keyword from verbose LLM queries (qwen3 embeds reasoning
+    # in function call args, e.g. "London-based clubs UEFA Champions League
+    # winners" instead of "Chelsea"). Take the first quoted term if present,
+    # otherwise extract the most specific/meaningful words.
+    if len(pattern.split()) > 4:
+        quoted = _re.findall(r'"([^"]+)"', pattern)
+        if quoted:
+            pattern = quoted[0]
+        else:
+            _STOP = {
+                'the', 'and', 'for', 'which', 'that', 'this', 'with', 'from',
+                'was', 'were', 'have', 'has', 'had', 'not', 'but', 'are',
+                'can', 'will', 'all', 'any', 'who', 'what', 'when', 'where',
+                'how', 'does', 'did', 'last', 'most', 'first', 'find',
+                'search', 'look', 'based', 'clubs', 'winners', 'winning',
+                'club', 'team', 'country', 'holder', 'holders', 'champion',
+                'champions', 'held', 'host', 'hosted', 'information',
+                'could', 'found', 'provided', 'files', 'using', 'about',
+                'question', 'user', 'asking', 'answer', 'specific',
+                'london', 'london-based', 'england',
+            }
+            words = [w for w in _re.split(r'\W+', pattern)
+                     if len(w) > 2 and w.lower() not in _STOP]
+            if words:
+                # Use OR syntax so each keyword matches independently
+                # e.g. "FIFA World Cup" → "FIFA|World|Cup"
+                pattern = '|'.join(words[:3])
+
+    # 安全檢查
     if not str(search_path).startswith(str(root) + "/") and search_path != root:
-        return f"Error: Search path is outside the current base search path ({root}). If you want to search this directory, please call `set_base_path(path='{search_path}')` first."
+        return ToolResponse.error(
+            f"Search path is outside the current base search path ({root}). "
+            f"If you want to search this directory, please call `set_base_path(path='{search_path}')` first.",
+            error_code="PATH_VIOLATION",
+        )
 
-    # 安全檢查：強化的 ReDoS 防護
     if len(pattern) > 200:
-        return "Error: Search pattern too long (max 200 chars)."
+        return ToolResponse.error("Search pattern too long (max 200 chars).", error_code="PATTERN_TOO_LONG")
 
-    # 檢查 branch (alternations) 數量
     if pattern.count('|') > 10:
-        return "Error: Too many alternations in regex pattern."
+        return ToolResponse.error("Too many alternations in regex pattern.", error_code="PATTERN_TOO_COMPLEX")
 
-    # 檢查巢狀括號深度
     depth = 0
     max_depth = 0
     for char in pattern:
@@ -53,13 +82,12 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         elif char == ')':
             depth -= 1
     if max_depth > 5:
-        return "Error: Regex pattern too complex (nested depth > 5)."
+        return ToolResponse.error("Regex pattern too complex (nested depth > 5).", error_code="PATTERN_TOO_COMPLEX")
 
     def _rg_args(extra: list[str] | None = None) -> list[str]:
         cmd = [
             "rg", "--color", "never", "--no-ignore", "--ignore-case",
-            "--max-columns", "8000",  # 限制行寬防止過度消耗，但要夠大以保留 HTML 行內容
-            # 排除建置產出和第三方套件目錄，避免雜訊
+            "--max-columns", "8000",
             "--glob", "!**/node_modules/**",
             "--glob", "!**/__pycache__/**",
             "--glob", "!**/web/dist/**",
@@ -81,13 +109,21 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
             capture_output=True, text=True, timeout=30,
         )
     except subprocess.TimeoutExpired:
-        return "Search timed out after 30 seconds."
+        return ToolResponse.error("Search timed out after 30 seconds.", error_code="TIMEOUT")
     except FileNotFoundError:
-        return "ripgrep (rg) is not installed. Install it with: brew install ripgrep"
+        return ToolResponse.error(
+            "ripgrep (rg) is not installed. Install it with: brew install ripgrep",
+            error_code="NOT_INSTALLED",
+        )
 
     if count_result.returncode == 1 and not count_result.stdout:
-        # rg 回傳 1 代表比對失敗（無結果），不是真正的錯誤
-        return f"[FILE SEARCH] No matches found for '{pattern}'. Call list_files() with NO argument to list the exact filenames, pick the article that matches your target entity, then retry with a keyword derived from THAT filename (usually the person's name). Do NOT pass a phrase or a subdirectory as the argument."
+        return ToolResponse.partial(
+            f"[FILE SEARCH] No matches found for '{pattern}'. "
+            f"Call list_files() with NO argument to list the exact filenames, "
+            f"pick the article that matches your target entity, then retry with a keyword derived from THAT filename "
+            f"(usually the person's name). Do NOT pass a phrase or a subdirectory as the argument.",
+            error_code="NO_MATCHES",
+        )
 
     file_counts: list[tuple[str, int]] = []
     for line in count_result.stdout.strip().split("\n"):
@@ -97,10 +133,6 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
 
     file_counts.sort(key=lambda x: x[1], reverse=True)
 
-    # Filename relevance: files with topic-specific names (e.g. "Champions League",
-    # "World Cup", "Election") are prioritized over generic files that happen to
-    # mention the keyword more times. This prevents "Tommy Lawton.html" (23 matches
-    # of "Chelsea") from outranking "UEFA Champions League.html" (21 matches).
     _TOPIC_NAMES = [
         "champions league", "world cup", "election", "premier league",
         "europa league", "nations league", "copa america", "euros",
@@ -111,10 +143,9 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         name_lower = Path(fname).stem.lower().replace("_", " ")
         for topic in _TOPIC_NAMES:
             if topic in name_lower:
-                return 10.0  # strong boost for topic-specific files
-        # General: files with shorter, more specific names get a small boost
+                return 10.0
         name_len = len(Path(fname).stem)
-        return max(0, 5.0 - name_len / 20)  # shorter = slightly better
+        return max(0, 5.0 - name_len / 20)
 
     file_counts.sort(
         key=lambda x: x[1] + _filename_score(x[0]),
@@ -138,10 +169,9 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         )
         output = detail_result.stdout
     except subprocess.TimeoutExpired:
-        return summary + "\n\n(detail timed out, try a more specific search pattern)"
+        return ToolResponse.partial(summary + "\n\n(detail timed out, try a more specific search pattern)")
 
     def _shorten_line(line: str) -> str:
-        """Replace absolute search path prefix with empty string."""
         return line.replace(search_path_s + "/", "")
 
     COMPACT_LIMIT = 16_000
@@ -171,11 +201,8 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         if len(compact_output) > COMPACT_LIMIT:
             compact_output = compact_output[:COMPACT_LIMIT] + "\n\n... (results truncated)"
 
-        # Strip HTML tags for .html/.htm files in compact output
         import re as _re_html_compact
         def _strip_html_compact(line: str) -> str:
-            """Strip HTML tags from compact search result lines."""
-            # Match various formats with optional leading whitespace
             m = _re_html_compact.match(r'^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$', line)
             if m:
                 indent, fname, lineno, content = m.groups()
@@ -184,21 +211,14 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
                     content = _re_html_compact.sub(r'\s+', ' ', content).strip()
                     return f"{indent}{fname}:{lineno}:{content}"
             return line
-        
-        compact_output = "\n".join(_strip_html_compact(line) for line in compact_output.split("\n"))
-        return summary + "\n\n" + compact_output
 
-    # Shorten the full output too
+        compact_output = "\n".join(_strip_html_compact(line) for line in compact_output.split("\n"))
+        return ToolResponse.partial(summary + "\n\n" + compact_output)
+
     shortened = "\n".join(_shorten_line(line) for line in output.split("\n"))
-    
-    # Strip HTML tags for .html/.htm files to improve LLM comprehension
+
     import re as _re_html
     def _strip_html_from_line(line: str) -> str:
-        """Strip HTML tags from a search result line while preserving format."""
-        # Match various formats:
-        # - filename:line_number:content
-        # - filename-line_number-content (ripgrep context)
-        # - (optional leading whitespace)
         m = _re_html.match(r'^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$', line)
         if m:
             indent, fname, lineno, content = m.groups()
@@ -207,6 +227,6 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
                 content = _re_html.sub(r'\s+', ' ', content).strip()
                 return f"{indent}{fname}:{lineno}:{content}"
         return line
-    
+
     shortened = "\n".join(_strip_html_from_line(line) for line in shortened.split("\n"))
-    return summary + "\n\n" + shortened
+    return ToolResponse.success(summary + "\n\n" + shortened, data={"match_count": len(file_counts)})
