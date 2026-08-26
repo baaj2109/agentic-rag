@@ -22,12 +22,11 @@ async def decompose(
     file_search_path: str | None = None,
     on_status=None,
 ) -> DecomposeOutput:
-    """Split a multi-hop question into sub-questions.
+    """Break a multi-hop question into sub-questions, answer each independently.
 
-    This is a pure question splitter — it parses the sub-questions from the
-    plan and returns them. The original agent (with full SYSTEM_PROMPT and
-    all tools) answers each sub-question, preserving its understanding of
-    the original question's meaning and domain-specific terminology.
+    Each sub-question is answered by a SubAgent that uses the full
+    SYSTEM_PROMPT and tools — preserving the original agent's understanding
+    of domain terminology (e.g. "holder" = defending champion, not "host").
 
     Args:
         questions: JSON array of sub-question strings.
@@ -35,8 +34,10 @@ async def decompose(
         on_status: Status callback for progress display (injected by the system).
 
     Returns:
-        A structured list of sub-questions (answers left empty for agent to fill).
+        A structured summary of each sub-question and its answer.
     """
+    from agentic_rag.agent.sub_agent import SubAgent
+
     parsed: list[str] = []
     stripped = questions.strip()
 
@@ -63,16 +64,20 @@ async def decompose(
             break
         sub_q = remaining[i]
 
-        # Return the sub-question with empty answer — the original agent
-        # will answer it using its own SYSTEM_PROMPT + full tool set.
-        results.append(SubResult(question=sub_q, answer=""))
+        agent = SubAgent(
+            file_search_path=file_search_path,
+            on_status=on_status,
+        )
+        answer = await agent.run(sub_q, max_steps=10)
+        results.append(SubResult(question=sub_q, answer=answer))
 
-        # Fill placeholders in remaining questions from previous answers
+        # Fill placeholders in remaining questions from the answer just obtained
         for j in range(i + 1, len(remaining)):
-            remaining[j] = _fill_placeholders(remaining[j], "")
+            remaining[j] = _fill_placeholders(remaining[j], answer)
 
     if on_status:
-        await on_status(f"[bold green]Decompose:[/bold green] {len(results)} sub-questions ready")
+        summary = "\n\n".join(f"Sub {i+1}: {r.question}\n  → {r.answer}" for i, r in enumerate(results))
+        await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")
 
     return DecomposeOutput(results=results)
 
