@@ -10,6 +10,10 @@ SYSTEM_PROMPT = """<role>You are a research agent that answers questions by sear
 7. **Answer directly**: Call `submit_answer` with the SPECIFIC fact (name, date, number). NEVER return a summary/overview of an article.
 8. **Grounding**: Every fact MUST come from a tool result (`file_search`/`read_file`/`list_files`/`web_search`). NEVER use your own knowledge. If not in any retrieved content, say it was not found.
 9. **file_search usage**: Searches FILE CONTENTS (ripgrep regex), not filenames. Search SPECIFIC ENTITY KEYWORDS (e.g. "Harriet Lane"), NOT long phrases. If "No matches found", call `list_files()` to see exact filenames, then retry with the right filename's keyword.
+10. **Terminology**:
+    - **"holder" (sports)** = defending champion / current title holder. NOT host nation. E.g. "holder of the FIFA World Cup in 2021" = France (won 2018), NOT Russia (hosted 2018) or Qatar (hosted 2022).
+    - **"last time"** = most recent occurrence before now. E.g. "last time X happened" = the most recent X, not the first.
+    - **"as of <date>"** = evaluate at that date, not now.
 </rules>
 
 <search_strategy>

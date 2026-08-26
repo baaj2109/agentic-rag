@@ -68,12 +68,11 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "file_search",
-                    "description": "Regex search of file contents (ripgrep). Returns matching lines with line numbers + context. Use for factual lookups and code search. Search by SPECIFIC KEYWORD (e.g. 'Harriet Lane'), not long phrases.",
+                    "description": "Regex search of file contents (ripgrep). Returns matching lines with line numbers + context. Use for factual lookups and code search. Search by SPECIFIC KEYWORD (e.g. 'Harriet Lane'), not long phrases. DO NOT use glob — it filters by extension and may return zero results.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "pattern": {"type": "string", "description": "Regex pattern (e.g. 'def get_', 'Harriet Lane')"},
-                            "glob": {"type": "string", "description": "File glob (e.g. '*.py', '*.md')"},
                         },
                         "required": ["pattern"],
                     },

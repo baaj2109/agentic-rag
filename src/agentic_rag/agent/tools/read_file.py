@@ -77,7 +77,13 @@ async def read_file(path: str, max_lines: int = 30, offset: int = 0, base_path: 
         # Strip HTML tags for .html/.htm files to improve LLM comprehension
         if file_path.suffix.lower() in ('.html', '.htm'):
             import re
+            # Remove <style> and <script> blocks entirely (CSS/JS junk)
+            content = re.sub(r'<style[^>]*>.*?</style>', ' ', content, flags=re.DOTALL | re.IGNORECASE)
+            content = re.sub(r'<script[^>]*>.*?</script>', ' ', content, flags=re.DOTALL | re.IGNORECASE)
+            # Remove all remaining HTML tags
             content = re.sub(r'<[^>]+>', ' ', content)
+            # Decode common HTML entities
+            content = content.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"').replace('&#39;', "'").replace('&nbsp;', ' ')
             content = re.sub(r'\s+', ' ', content).strip()
         
         end = offset + len(lines)

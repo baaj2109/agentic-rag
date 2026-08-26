@@ -38,7 +38,7 @@ class SubAgent:
         """Build tool definitions — full set matching the original agent."""
         all_defs = self.tools.get_definitions()
         # Keep tools relevant for sub-question answering
-        allowed = {"file_search", "read_file", "retrieve", "list_files", "tree", "calculator", "submit_answer"}
+        allowed = {"file_search", "read_file", "markitdown", "retrieve", "list_files", "tree", "calculator", "submit_answer"}
         return [t for t in all_defs if t["function"]["name"] in allowed]
 
     async def run(self, question: str, max_steps: int = 10) -> str:

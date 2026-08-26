@@ -7,7 +7,7 @@ from agentic_rag.agent.tools.response import ToolResponse
 from agentic_rag.config import settings
 
 
-async def file_search(pattern: str, glob: str | None = None, base_path: str | None = None) -> ToolResponse:
+async def file_search(pattern: str, base_path: str | None = None, **_kwargs: object) -> ToolResponse:
     """Search file contents with ripgrep, supports regex and glob filtering.
 
     First runs a count query to summarise matches per file, then retrieves
@@ -16,7 +16,6 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
 
     Args:
         pattern: Regex pattern to search for (e.g. ``"manager\\.route"``).
-        glob: Optional file glob filter (e.g. ``"*.py"``).
         base_path: Optional base path override.
 
     Returns:
@@ -53,11 +52,12 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
                 'london', 'london-based', 'england',
             }
             words = [w for w in _re.split(r'\W+', pattern)
-                     if len(w) > 2 and w.lower() not in _STOP]
+                     if len(w) > 2 and w.lower() not in _STOP
+                     and not w.isdigit()]  # exclude years/numbers
             if words:
-                # Use OR syntax so each keyword matches independently
-                # e.g. "FIFA World Cup" → "FIFA|World|Cup"
-                pattern = '|'.join(words[:3])
+                # Use OR syntax, max 2 keywords to keep pattern focused
+                # e.g. "FIFA World Cup" → "FIFA|World"
+                pattern = '|'.join(words[:2])
 
     # 安全檢查
     if not str(search_path).startswith(str(root) + "/") and search_path != root:
@@ -96,8 +96,6 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
         ]
         if extra:
             cmd.extend(extra)
-        if glob:
-            cmd.extend(["--glob", glob])
         cmd.append("--")
         cmd.append(pattern)
         cmd.append(str(search_path))
