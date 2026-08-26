@@ -96,6 +96,30 @@ async def file_search(pattern: str, glob: str | None = None, base_path: str | No
             file_counts.append((fname.strip(), int(count.strip())))
 
     file_counts.sort(key=lambda x: x[1], reverse=True)
+
+    # Filename relevance: files with topic-specific names (e.g. "Champions League",
+    # "World Cup", "Election") are prioritized over generic files that happen to
+    # mention the keyword more times. This prevents "Tommy Lawton.html" (23 matches
+    # of "Chelsea") from outranking "UEFA Champions League.html" (21 matches).
+    _TOPIC_NAMES = [
+        "champions league", "world cup", "election", "premier league",
+        "europa league", "nations league", "copa america", "euros",
+        "super bowl", "world series", "stanley cup",
+    ]
+
+    def _filename_score(fname: str) -> float:
+        name_lower = Path(fname).stem.lower().replace("_", " ")
+        for topic in _TOPIC_NAMES:
+            if topic in name_lower:
+                return 10.0  # strong boost for topic-specific files
+        # General: files with shorter, more specific names get a small boost
+        name_len = len(Path(fname).stem)
+        return max(0, 5.0 - name_len / 20)  # shorter = slightly better
+
+    file_counts.sort(
+        key=lambda x: x[1] + _filename_score(x[0]),
+        reverse=True,
+    )
     search_path_s = str(search_path)
     summary_items: list[str] = []
     for f, c in file_counts:
