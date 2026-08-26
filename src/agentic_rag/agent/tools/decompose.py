@@ -68,7 +68,7 @@ async def decompose(
             file_search_path=file_search_path,
             on_status=on_status,
         )
-        answer = await agent.run(sub_q, max_steps=10)
+        answer = await agent.run(sub_q, max_steps=5)
         results.append(SubResult(question=sub_q, answer=answer))
 
         # Fill placeholders in remaining questions from the answer just obtained
