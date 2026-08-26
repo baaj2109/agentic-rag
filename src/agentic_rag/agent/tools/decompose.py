@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable
 
 from pydantic import BaseModel, Field
 
@@ -21,16 +20,14 @@ class DecomposeOutput(BaseModel):
 async def decompose(
     questions: str,
     file_search_path: str | None = None,
-    on_status: Callable[[str], Awaitable[None]] | None = None,
+    on_status=None,
 ) -> DecomposeOutput:
-    """Break a multi-hop question into sub-questions, answer each independently.
+    """Split a multi-hop question into sub-questions.
 
-    Each sub-question gets its own mini agent session with isolated context,
-    preventing cross-contamination (e.g. confusing Garfield's mother with his wife).
-    Sub-questions can search files independently and return their findings.
-    After each sub-question is answered, remaining sub-questions are checked
-    for placeholders ([year], [team], etc.) and those are filled in from the
-    answers already obtained — enabling dependent sub-questions.
+    This is a pure question splitter — it parses the sub-questions from the
+    plan and returns them. The original agent (with full SYSTEM_PROMPT and
+    all tools) answers each sub-question, preserving its understanding of
+    the original question's meaning and domain-specific terminology.
 
     Args:
         questions: JSON array of sub-question strings.
@@ -38,11 +35,8 @@ async def decompose(
         on_status: Status callback for progress display (injected by the system).
 
     Returns:
-        A structured summary of each sub-question and its answer.
+        A structured list of sub-questions (answers left empty for agent to fill).
     """
-    from agentic_rag.agent.sub_agent import SubAgent
-    from agentic_rag.agent.tools.file_search import file_search
-
     parsed: list[str] = []
     stripped = questions.strip()
 
@@ -61,60 +55,25 @@ async def decompose(
     if not parsed:
         return DecomposeOutput(results=[])
 
-    colors = ["cyan", "magenta", "green", "yellow", "blue"]
     results: list[SubResult] = []
-    # Keep a mutable copy so we can fill placeholders in remaining questions
     remaining = list(parsed)
 
     for i in range(len(parsed)):
         if i >= len(remaining):
             break
         sub_q = remaining[i]
-        label = f"Sub {i + 1}"
-        color = colors[i % len(colors)]
 
-        def _make_on_status(c=color, l=label):
-            if on_status is None:
-                return None
+        # Return the sub-question with empty answer — the original agent
+        # will answer it using its own SYSTEM_PROMPT + full tool set.
+        results.append(SubResult(question=sub_q, answer=""))
 
-            async def _fn(msg: str):
-                # await on_status(f"[bold {c}]{l}[/bold {c}] {msg}")
-                await on_status(f"{l}: {msg}")
-            return _fn
-
-        # Pre-discover the relevant file so SubAgent doesn't have to search blind
-        entity = _extract_entity(sub_q)
-        if entity and file_search_path:
-            try:
-                search_out = await file_search(entity, base_path=file_search_path)
-                top_file = _parse_top_file(search_out)
-                if top_file:
-                    # Also pre-read the file content so SubAgent doesn't need to call read_file
-                    # (Ollama sometimes generates invalid tool call arguments for read_file)
-                    from agentic_rag.agent.tools.read_file import read_file
-                    import os
-                    full_path = os.path.join(file_search_path, top_file)
-                    file_content = await read_file(full_path, max_lines=60)
-                    sub_q = f'Here is the content of "{top_file}":\n\n{file_content}\n\n---\n\n{sub_q}'
-            except Exception:
-                pass
-
-        agent = SubAgent(
-            file_search_path=file_search_path,
-            on_status=_make_on_status(),
-            label=label,
-        )
-        answer = await agent.run(sub_q, max_steps=12)
-        results.append(SubResult(question=sub_q, answer=answer))
-
-        # After each sub-question, fill placeholders in remaining questions
-        # from the answer just obtained (supports chained dependency).
+        # Fill placeholders in remaining questions from previous answers
         for j in range(i + 1, len(remaining)):
-            remaining[j] = _fill_placeholders(remaining[j], answer)
+            remaining[j] = _fill_placeholders(remaining[j], "")
 
     if on_status:
-        summary = "\n\n".join(f"Sub {i+1}: {r.question}\n  → {r.answer}" for i, r in enumerate(results))
-        await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")
+        await on_status(f"[bold green]Decompose:[/bold green] {len(results)} sub-questions ready")
+
     return DecomposeOutput(results=results)
 
 
@@ -152,12 +111,7 @@ def _fill_placeholders(text: str, answer: str) -> str:
 
 
 def _extract_year(text: str) -> str | None:
-    """Extract the most relevant year from a string.
-
-    Prefers the last 4-digit number (which is usually the final/result year
-    in a range like "2020-2021" or "2011-2012 season"). Falls back to the
-    first 4-digit number.
-    """
+    """Extract the most relevant year from a string."""
     all_years = re.findall(r"(\d{4})", text)
     if not all_years:
         return None
@@ -174,40 +128,17 @@ def _extract_team(text: str) -> str | None:
 
 
 def _extract_entity(question: str) -> str | None:
-    """Extract the most likely entity keyword from a sub-question.
-
-    Tries: parenthesized name → quoted name → 'mother/father of X' →
-    first capitalized proper noun pair.
-    """
-    # 1. Parenthesized name: (Harriet Lane) or (James A. Garfield)
+    """Extract the most likely entity keyword from a sub-question."""
     m = re.search(r'\(([A-Z][a-zA-Z.]*(?:\s+[A-Z][a-zA-Z.]*)*)\)', question)
     if m:
         return m.group(1).strip()
-    # 2. Quoted text
     m = re.search(r'"([^"]+)"', question)
     if m:
         return m.group(1).strip()
-    # 3. Name after "mother/father/wife of X"
     m = re.search(r'(?:mother|wife|father|husband)\s+of\s+(?:the\s+)?([A-Z][a-zA-Z.]*(?:\s+[A-Z][a-zA-Z.]*)*[a-zA-Z)])', question)
     if m:
         return m.group(1).strip()
-    # 4. First capitalized proper noun pair (handles middle initials like "James A. Garfield")
     m = re.search(r'([A-Z][a-zA-Z.]*(?:\s+[A-Z][a-zA-Z.]*){1,3})', question)
     if m:
         return m.group(1).strip()
     return None
-
-
-def _parse_top_file(search_output: str) -> str | None:
-    """Extract the best-matching filename from file_search output."""
-    lines = search_output.split("\n")
-    best_file = None
-    best_count = 0
-    for line in lines:
-        m = re.match(r'\s+(.+?)\s+\((\d+)\s+match', line)
-        if m:
-            count = int(m.group(2))
-            if count > best_count:
-                best_count = count
-                best_file = m.group(1)
-    return best_file
