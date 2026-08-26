@@ -85,16 +85,19 @@ async def decompose(
 def _fill_placeholders(text: str, answer: str) -> str:
     """Replace placeholders like [year] in *text* with values extracted from *answer*.
 
-    Only explicitly supported placeholders are replaced:
-      - ``[year]``  → last 4‑digit year found in *answer*
-      - ``[team]``  → first capitalized team/club name in *answer*
-      - ``[title]`` → first extracted entity (book title, person name, etc.) in *answer*
-      - Natural language: "the year" / "that year" / "the same year" → year
-
-    Generic ``[...]`` is NOT supported to avoid cross-contamination
-    (e.g. a book title filling a ``[height]`` placeholder).
+    Handles:
+      - Explicit placeholders: ``[year]``, ``[team]``, ``[title]``
+      - Natural language: "the year", "that year", "the same year"
+      - Broken placeholders: "in ?", "in the ?", "during ?" → year
     """
-    if "[" not in text and "year" not in text.lower():
+    # Detect broken/missing year placeholder: "in ?", "in the ?", "during ?"
+    has_year_placeholder = (
+        "[" in text
+        or "year" in text.lower()
+        or re.search(r'\bin\s+(?:the\s+)?\?\s*$', text)
+        or re.search(r'\bduring\s+(?:the\s+)?\?\s*$', text)
+    )
+    if not has_year_placeholder:
         return text
     year = _extract_year(answer)
     if year:
@@ -104,6 +107,9 @@ def _fill_placeholders(text: str, answer: str) -> str:
         text = text.replace("the year", year)
         text = re.sub(r"\bthat year\b", year, text)
         text = re.sub(r"\bthe same year\b", year, text)
+        # Fix broken placeholders: "in ?" → "in 2021?"
+        text = re.sub(r'\bin\s+(the\s+)?\?(?=\s*$)', f'in \\g<1>{year}?', text)
+        text = re.sub(r'\bduring\s+(the\s+)?\?(?=\s*$)', f'in \\g<1>{year}?', text)
     team = _extract_team(answer)
     if team:
         text = text.replace("[team]", team)
