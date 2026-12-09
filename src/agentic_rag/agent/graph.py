@@ -414,32 +414,9 @@ class AgentGraph:
         1. 驗證更新欄位是否合法（避免 typo）。
         2. 保留既有欄位（未更新的欄位維持原值）。
         """
-        unknown = set(updates) - {
-            "messages",
-            "answer",
-            "finished",
-            "remaining_steps",
-            "plan",
-            "plan_index",
-            "step_results",
-            "current_step_worked",
-            "reflect_failures",
-            "awaiting_verification",
-            "last_action",
-            "file_search_path",
-            "input_queue",
-            "retrieved_chunks",
-            "allow_web_search",
-            "path_confirmed_for",
-            "candidate_files",
-            "task_question",
-            "auto_decompose_count",
-            "last_plan_hash",
-            "last_system_content_hash",
-            "consecutive_premature_submits",
-            "max_steps",
-            "consecutive_empty_turns",
-        }
+        # 驗證更新欄位是否合法：直接從 AgentState 的欄位定義推導，避免手動維護 allow-list
+        allowed = set(AgentState.model_fields.keys())
+        unknown = set(updates) - allowed
         if unknown:
             self._debug_log("state_update", {}, {"unknown_fields": list(unknown)})
         self._debug_log("state_update", {"fields": list(updates.keys())}, updates)
