@@ -2002,6 +2002,34 @@ class AgentGraph:
     # endregion
     # region Tool Execution
 
+    def _compute_plan_done(self, state: AgentState, answer: str):
+        """Compute whether the plan is done for a submit_answer attempt.
+
+        Returns (plan_done, remaining, missing_steps).
+        """
+        plan_len = len(state.plan)
+        remaining = state.plan[state.plan_index + 1 :] if state.plan else []
+        still_needs_tools = any(self._step_requires_tool(s) for s in remaining)
+        missing_steps = []
+        for i, stp in enumerate(state.plan):
+            if i == plan_len - 1 and self._step_requires_tool(stp):
+                if "submit" in stp.lower():
+                    continue
+            if self._step_requires_tool(stp) and (
+                i >= len(state.step_results) or not (state.step_results[i] or "").strip()
+            ):
+                missing_steps.append(stp)
+        plan_done = (plan_len == 0) or (not still_needs_tools and not missing_steps)
+        # 路徑切換類答案不應被「計畫未完成」擋下
+        if (
+            "set_base_path" in str(answer).lower()
+            or "base search path" in str(answer).lower()
+            or "切換" in (state.question or "")
+            or "switch" in (state.question or "").lower()
+        ):
+            plan_done = True
+        return plan_done, remaining, missing_steps
+
     async def _execute_tool(self, state: AgentState) -> dict:
         """Execute all tool calls in the last message and collect results.
 
@@ -2167,28 +2195,7 @@ class AgentGraph:
                 # (2) 所有「需要工具的步驟」（除了最後的 submit 步）是否都有實際執行過
                 #     （step_results 非空）。這能擋住弱模型「聲稱 done 卻沒真的搜」導致
                 #     plan_index 被推過去、但該步其實沒做的情況。
-                remaining = state.plan[state.plan_index + 1 :] if state.plan else []
-                still_needs_tools = any(self._step_requires_tool(s) for s in remaining)
-                # 需要工具的步驟中，哪些尚未留下執行紀錄（step_results 為空）
-                missing_steps = []
-                for i, stp in enumerate(state.plan):
-                    if i == plan_len - 1 and self._step_requires_tool(stp):
-                        # 最後一步若恰為 submit 類，不計入（submit 本身由 answer 處理）
-                        if "submit" in stp.lower():
-                            continue
-                    if self._step_requires_tool(stp) and (
-                        i >= len(state.step_results) or not (state.step_results[i] or "").strip()
-                    ):
-                        missing_steps.append(stp)
-                plan_done = (plan_len == 0) or (not still_needs_tools and not missing_steps)
-                # 路徑切換類答案不應被「計畫未完成」擋下
-                if (
-                    "set_base_path" in str(answer).lower()
-                    or "base search path" in str(answer).lower()
-                    or "切換" in (state.question or "")
-                    or "switch" in (state.question or "").lower()
-                ):
-                    plan_done = True
+                plan_done, remaining, missing_steps = self._compute_plan_done(state, answer)
                 # 連續過早提交達上限就不再 nag，直接把答案送 reflect 判斷。
                 # 否則弱模型會陷入「submit → 被念 → 再 submit」的無限迴圈：
                 # 這條路徑先前完全不扣 remaining_steps，會直接撞上 recursion_limit。
