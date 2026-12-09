@@ -304,6 +304,7 @@ Rules for individual steps (single-hop only):
     - "second assassinated president" → **James A. Garfield**.
 6. **Time-anchored references**: Resolve anchor to specific time before searching.
 7. **CRITICAL: Never guess or pre-write the answer in the plan.** Do not include an assumed answer like "final answer is X". The plan must only describe the steps, never the expected values of facts you haven't searched for yet.
+8. **Tables and rankings**: If the question involves a ranking, list, or table (e.g. "tallest buildings", "top 200"), plan a step to `read_file(offset=N, max_lines=40)` using the line numbers returned by `file_search` to read the full table. Do NOT rely on `web_search` snippets for exact ranks.
 </single_hop_only>
 
 Question: {question}
