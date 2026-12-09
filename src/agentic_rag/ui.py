@@ -107,9 +107,7 @@ if question := st.chat_input("Ask a question..."):
 
     with st.chat_message("assistant"):
         with st.spinner("Thinking..."):
-            result = run_async(
-                st.session_state.graph.query(question)
-            )
+            result = run_async(st.session_state.graph.query(question))
         st.markdown(result.answer)
         # 從 state 中提取來源和追蹤步驟
         sources = [c.metadata.get("source", "") for c in result.retrieved_chunks]
@@ -123,12 +121,7 @@ if question := st.chat_input("Ask a question..."):
             if m.get("role") in ("assistant", "tool")
         ]
         st.session_state.messages.append(
-            {
-                "role": "assistant",
-                "content": result.answer,
-                "sources": sources,
-                "steps": steps,
-            }
+            {"role": "assistant", "content": result.answer, "sources": sources, "steps": steps}
         )
 
         if sources:
@@ -142,5 +135,3 @@ if question := st.chat_input("Ask a question..."):
                     tool = s.get("tool")
                     label = f"[{role}] → {tool}" if tool else f"[{role}] {s['content'][:100]}"
                     st.text(label)
-
-

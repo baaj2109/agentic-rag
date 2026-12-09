@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 from agentic_rag.agent.graph import AgentGraph
 
+
 @pytest.mark.asyncio
 async def test_agent_switches_directory_dynamically():
     with tempfile.TemporaryDirectory() as tmp1, tempfile.TemporaryDirectory() as tmp2:
@@ -18,7 +19,9 @@ async def test_agent_switches_directory_dynamically():
 
         # 2. Ask agent to switch to location 2 and read loc2.txt
         # The agent should call set_base_path(path=tmp2) and then read_file(path="loc2.txt")
-        state2 = await graph.query(f"Now switch to directory {tmp2} and tell me what is in loc2.txt", thread_id=thread_id)
+        state2 = await graph.query(
+            f"Now switch to directory {tmp2} and tell me what is in loc2.txt", thread_id=thread_id
+        )
 
         assert "location two" in state2.answer.lower()
         # Verify the state's path was updated

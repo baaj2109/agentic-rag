@@ -5,28 +5,27 @@ from unittest.mock import patch
 import pytest
 from agentic_rag.agent.graph import AgentGraph
 
+
 @pytest.mark.asyncio
 async def test_concurrent_queries_isolation():
     """Test that multiple concurrent queries maintain their own state."""
     # Mock LLM and rewrite_question to avoid real API calls and hangs
+    from agentic_rag.llm.client import GenerateOutput, ToolCall
+
     async def mock_generate(*args, **kwargs):
         await asyncio.sleep(0.1)
-        return {
-            "role": "assistant",
-            "content": "I am a mock assistant.",
-            "tool_calls": [{"id": "1", "type": "function", "function": {"name": "submit_answer", "arguments": '{"answer": "Mocked response"}'}}]
-        }
+        return GenerateOutput(
+            text="I am a mock assistant.",
+            tool_calls=[ToolCall(id="1", name="submit_answer", arguments='{"answer": "Mocked response"}')],
+        )
 
-    with patch("agentic_rag.llm.client.LLMClient.generate", side_effect=mock_generate), \
-         patch("agentic_rag.agent.graph.rewrite_question", side_effect=lambda q, **kwargs: q):
-
+    with (
+        patch("agentic_rag.llm.client.LLMClient.generate", side_effect=mock_generate),
+        patch("agentic_rag.agent.graph.rewrite_question", side_effect=lambda q, **kwargs: q),
+    ):
         graph = AgentGraph()
 
-        questions = [
-            "Hello, who are you?",
-            "What is 2+2?",
-            "List files in the root directory.",
-        ]
+        questions = ["Hello, who are you?", "What is 2+2?", "List files in the root directory."]
 
         async def run_query(q, tid):
             return await graph.query(q, thread_id=tid)

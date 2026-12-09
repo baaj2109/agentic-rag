@@ -27,4 +27,7 @@ async def retrieve(self: object, query: str) -> str:
     for i, c in enumerate(chunks):
         src = c.metadata.get("source", "unknown")
         result.append(f"[{i + 1}] (source: {src})\n{c.content[:1500]}")
-    return f"[KNOWLEDGE BASE] Retrieved {len(chunks)} relevant chunks from the knowledge base:\n\n" + "\n\n---\n\n".join(result)
+    return (
+        f"[KNOWLEDGE BASE] Retrieved {len(chunks)} relevant chunks from the knowledge base:\n\n"
+        + "\n\n---\n\n".join(result)
+    )

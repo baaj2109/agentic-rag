@@ -9,9 +9,12 @@ from rich import print
 
 # 副檔名 → MarkItDown 可處理的非純文字格式
 _MARKITDOWN_EXTENSIONS: set[str] = {
-    ".pdf", ".docx", ".doc"
-    ".xlsx", ".xls",
-    ".pptx", ".ppt",
+    ".pdf",
+    ".docx",
+    ".doc.xlsx",
+    ".xls",
+    ".pptx",
+    ".ppt",
     # ".epub", ".msg",
     # ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".tif", ".webp",
     # ".wav", ".mp3", ".m4a", ".mp4", ".flac", ".ogg",
@@ -20,7 +23,7 @@ _MARKITDOWN_EXTENSIONS: set[str] = {
 }
 
 
-async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path: str | None = None) -> str:
+async def read_file(path: str, max_lines: int = 30, offset: int = 0, base_path: str | None = None) -> str:
     """Read file contents with chunking support for large files.
 
     Accepts absolute paths or paths relative to ``file_search_base_path``.
@@ -70,13 +73,37 @@ async def read_file(path: str, max_lines: int = 1000, offset: int = 0, base_path
             return [line.rstrip("\n") for line in lines], has_more
 
     try:
-        print(f"[bold green] read file[/bold green] [gray]{file_path} [/gray]")
-        # 在獨立執行緒執行 IO 密集操作，避免阻塞 Event Loop
         lines, has_more = await asyncio.to_thread(_read_lines, file_path, offset, max_lines)
 
         content = "\n".join(lines)
+
+        # Strip HTML tags for .html/.htm files to improve LLM comprehension
+        if file_path.suffix.lower() in (".html", ".htm"):
+            import re
+
+            # Remove <style> and <script> blocks entirely (CSS/JS junk)
+            content = re.sub(r"<style[^>]*>.*?</style>", " ", content, flags=re.DOTALL | re.IGNORECASE)
+            content = re.sub(r"<script[^>]*>.*?</script>", " ", content, flags=re.DOTALL | re.IGNORECASE)
+            # Remove all remaining HTML tags
+            content = re.sub(r"<[^>]+>", " ", content)
+            # Decode common HTML entities
+            content = (
+                content.replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", '"')
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+            )
+            content = re.sub(r"\s+", " ", content).strip()
+
         end = offset + len(lines)
-        # 根據檔案長度和讀取位置，加上續讀提示
+        start_line = offset + 1
+        end_line = offset + len(lines)
+        if settings.debug:
+            print(
+                f"[bold green] read file[/bold green] [gray]{file_path}[/gray] [dim](lines {start_line}-{end_line})[/dim]"
+            )
         if has_more:
             content += f"\n\n... (showing lines {offset + 1}-{end} — use offset={end} to read next chunk)"
         elif offset > 0:

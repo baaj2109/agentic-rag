@@ -40,10 +40,7 @@ def _load_single(path: Path) -> list[BenchmarkItem]:
 
 
 async def run_single(
-    item: BenchmarkItem,
-    graph: AgentGraph,
-    thread_id: str = "eval",
-    file_search_path: str | None = None,
+    item: BenchmarkItem, graph: AgentGraph, thread_id: str = "eval", file_search_path: str | None = None
 ) -> EvalResult:
     """Execute one benchmark query and collect tool-call records.
 
@@ -66,11 +63,7 @@ async def run_single(
 
     graph.on_status = capture_on_status
 
-    state = await graph.query(
-        question=item.question,
-        thread_id=thread_id,
-        file_search_path=file_search_path,
-    )
+    state = await graph.query(question=item.question, thread_id=thread_id, file_search_path=file_search_path)
     elapsed = (time.perf_counter() - start) * 1000
 
     # 從 agent 的完整訊息記錄中萃取 tool call 順序與結果
@@ -78,10 +71,9 @@ async def run_single(
         if msg.get("role") == "assistant" and msg.get("tool_calls"):
             for tc in msg["tool_calls"]:
                 fn = tc.get("function", {})
-                tool_calls.append(ToolCallRecord(
-                    name=fn.get("name", ""),
-                    arguments=json.loads(fn.get("arguments", "{}")),
-                ))
+                tool_calls.append(
+                    ToolCallRecord(name=fn.get("name", ""), arguments=json.loads(fn.get("arguments", "{}")))
+                )
         elif msg.get("role") == "tool":
             # 將 tool 的回傳結果配對到最近一次 tool_call
             if tool_calls:
@@ -104,9 +96,7 @@ async def run_single(
 
 
 async def run_benchmark(
-    items: list[BenchmarkItem],
-    file_search_path: str | None = None,
-    verbose: bool = False,
+    items: list[BenchmarkItem], file_search_path: str | None = None, verbose: bool = False
 ) -> list[EvalResult]:
     """Batch-run multiple benchmark queries sequentially.
 

@@ -8,11 +8,20 @@ def _fresh_settings(**kwargs):
     """建立一個只從 OS env（不含 .env）讀取的 Settings 實例。"""
     # 暫時移除會干擾的 .env 變數，避免 pydantic-settings 從 .env 吃到覆寫值
     poisoned = {}
-    for key in ("LLM_PROVIDER", "LLM_MODEL", "OLLAMA_MODEL",
-                 "EMBEDDING_PROVIDER", "EMBEDDING_MODEL",
-                 "VECTOR_STORE_TYPE", "CHROMA_PERSIST_DIR",
-                 "API_HOST", "API_PORT", "LANGFUSE_ENABLED",
-                 "DSPY_ENABLED", "FILE_SEARCH_PATH"):
+    for key in (
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "OLLAMA_MODEL",
+        "EMBEDDING_PROVIDER",
+        "EMBEDDING_MODEL",
+        "VECTOR_STORE_TYPE",
+        "CHROMA_PERSIST_DIR",
+        "API_HOST",
+        "API_PORT",
+        "LANGFUSE_ENABLED",
+        "DSPY_ENABLED",
+        "FILE_SEARCH_PATH",
+    ):
         if key in os.environ:
             poisoned[key] = os.environ.pop(key)
     try:
@@ -33,7 +42,8 @@ def test_default_llm_model():
 
 def test_default_ollama_model():
     s = _fresh_settings()
-    assert s.ollama_model == "gemma4:12b-mlx"
+    # assert s.ollama_model == "gemma4:12b-mlx"
+    assert s.ollama_model == "qwen3:14b"
 
 
 def test_default_embedding():

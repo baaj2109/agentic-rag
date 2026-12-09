@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 
+
 async def set_base_path(path: str) -> str:
     """Update the base directory for all subsequent file operations.
 

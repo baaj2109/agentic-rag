@@ -9,14 +9,45 @@ from pypdf import PdfReader
 from agentic_rag.models.schemas import Document
 from agentic_rag.utils import retry
 
-_BINARY_EXTS = frozenset({
-    ".pyc", ".pyo", ".so", ".dll", ".dylib",
-    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
-    ".woff", ".woff2", ".ttf", ".otf", ".eot",
-    ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",
-    ".mp3", ".mp4", ".avi", ".mov", ".wav", ".flac",
-    ".bin", ".exe", ".o", ".obj", ".class", ".wasm",
-})
+_BINARY_EXTS = frozenset(
+    {
+        ".pyc",
+        ".pyo",
+        ".so",
+        ".dll",
+        ".dylib",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".svg",
+        ".ico",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".eot",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".bz2",
+        ".xz",
+        ".7z",
+        ".rar",
+        ".mp3",
+        ".mp4",
+        ".avi",
+        ".mov",
+        ".wav",
+        ".flac",
+        ".bin",
+        ".exe",
+        ".o",
+        ".obj",
+        ".class",
+        ".wasm",
+    }
+)
 
 
 class DocumentLoader:
@@ -80,7 +111,7 @@ class DocumentLoader:
                             "page": i + 1,
                             "file": str(path),
                             "extraction_quality": round(quality_ratio, 2),
-                            "low_quality_warning": quality_ratio < 0.8
+                            "low_quality_warning": quality_ratio < 0.8,
                         },
                     )
                 )
@@ -97,7 +128,8 @@ class DocumentLoader:
             list[Document]: A single Document with the file contents.
         """
         path = Path(path)
-        from markitdown import MarkItDown #type:ignore
+        from markitdown import MarkItDown  # type:ignore
+
         md = MarkItDown(enable_plugins=False)
         result = md.convert(str(path))
         return [Document(content=result.text_content, source=str(path), metadata={"type": "excel"})]
@@ -113,7 +145,8 @@ class DocumentLoader:
             list[Document]: A single Document with the file contents.
         """
         path = Path(path)
-        from markitdown import MarkItDown #type:ignore
+        from markitdown import MarkItDown  # type:ignore
+
         md = MarkItDown(enable_plugins=False)
         result = md.convert(str(path))
         return [Document(content=result.text_content, source=str(path), metadata={"type": "docx"})]
@@ -140,6 +173,7 @@ class DocumentLoader:
                 tag.decompose()
             text = soup.get_text(separator="\n", strip=True)
             return [Document(content=text, source=url, metadata={"type": "web", "url": url})]
+
     @staticmethod
     async def load_directory(path: str | Path, max_depth: int = 10) -> list[Document]:
         """Recursively load all non-binary files from a directory.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 from agentic_rag.config import settings
 
+
 async def get_base_path(base_path: str | None = None) -> str:
     """Get the current base directory used for file operations.
 

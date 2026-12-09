@@ -51,7 +51,7 @@ def test_agent_state_defaults():
     assert s.retrieved_chunks == []
     assert s.answer == ""
     assert s.finished is False
-    assert s.max_steps == 30
+    assert s.remaining_steps == 30
 
 
 def test_agent_state_custom():
@@ -59,10 +59,10 @@ def test_agent_state_custom():
         question="why?",
         answer="because",
         finished=True,
-        max_steps=5,
+        remaining_steps=5,
         messages=[{"role": "user", "content": "hi"}],
     )
     assert s.answer == "because"
     assert s.finished is True
-    assert s.max_steps == 5
+    assert s.remaining_steps == 5
     assert len(s.messages) == 1

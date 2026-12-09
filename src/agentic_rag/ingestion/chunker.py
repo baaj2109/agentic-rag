@@ -14,7 +14,7 @@ class TextChunker:
 
     def __init__(self, chunk_size: int = 512, overlap: int = 64):
         self.chunk_size = chunk_size  # 每個 chunk 的字元數
-        self.overlap = overlap        # 前後 chunk 之間的重疊字元數
+        self.overlap = overlap  # 前後 chunk 之間的重疊字元數
         self.separators = ["\n\n", "\n", ". ", " ", ""]
 
     def chunk_document(self, doc: Document) -> list[Chunk]:
@@ -47,20 +47,16 @@ class TextChunker:
                     Chunk(
                         id=chunk_id,
                         content=current_text,
-                        metadata={
-                            **doc.metadata,
-                            "chunk_start": current_start,
-                            "source": doc.source,
-                        },
+                        metadata={**doc.metadata, "chunk_start": current_start, "source": doc.source},
                         document_id=doc.id or chunk_id,
                     )
                 )
 
                 # 處理重疊：保留末尾一部分文字
-                overlap_text = current_text[-self.overlap:] if self.overlap > 0 else ""
+                overlap_text = current_text[-self.overlap :] if self.overlap > 0 else ""
                 # 如果重疊文字本身就超過 chunk_size，則取一部分
                 if len(overlap_text) >= self.chunk_size:
-                    overlap_text = overlap_text[-self.chunk_size // 2:]
+                    overlap_text = overlap_text[-self.chunk_size // 2 :]
 
                 current_start += len(current_text) - len(overlap_text)
                 current_text = overlap_text + chunk_text
@@ -77,11 +73,7 @@ class TextChunker:
                 Chunk(
                     id=chunk_id,
                     content=current_text,
-                    metadata={
-                        **doc.metadata,
-                        "chunk_start": current_start,
-                        "source": doc.source,
-                    },
+                    metadata={**doc.metadata, "chunk_start": current_start, "source": doc.source},
                     document_id=doc.id or chunk_id,
                 )
             )
@@ -100,7 +92,7 @@ class TextChunker:
                 break
             if s in text:
                 separator = s
-                new_separators = separators[i + 1:]
+                new_separators = separators[i + 1 :]
                 break
 
         # 進行切割
@@ -120,7 +112,7 @@ class TextChunker:
                 if not new_separators:
                     # 沒招了，強行按長度切
                     for i in range(0, len(s), self.chunk_size):
-                        final_chunks.append(s[i:i + self.chunk_size])
+                        final_chunks.append(s[i : i + self.chunk_size])
                 else:
                     final_chunks.extend(self._split_text(s, new_separators))
 

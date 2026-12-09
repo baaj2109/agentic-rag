@@ -7,9 +7,10 @@ from agentic_rag.config import settings
 
 # 用於識別潛在敏感資訊的 Regex 模式
 _PII_PATTERNS = {
-    "api_key": re.compile(r'(?:sk-|key-)[a-zA-Z0-9]{20,}', re.IGNORECASE),
-    "email": re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', re.IGNORECASE),
+    "api_key": re.compile(r"(?:sk-|key-)[a-zA-Z0-9]{20,}", re.IGNORECASE),
+    "email": re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", re.IGNORECASE),
 }
+
 
 def _mask_pii(data: Any) -> Any:
     """遞迴掃描並遮蔽資料中的 PII (個人隱私資訊)。"""
@@ -44,17 +45,14 @@ class TracingClient:
         """
         if self._client is None and settings.langfuse_enabled:
             from langfuse import Langfuse
+
             host = settings.langfuse_base_url or settings.langfuse_host
             self._client = Langfuse(
-                secret_key=settings.langfuse_secret_key,
-                public_key=settings.langfuse_public_key,
-                host=host,
+                secret_key=settings.langfuse_secret_key, public_key=settings.langfuse_public_key, host=host
             )
         return self._client
 
-    def start_trace(
-        self, name: str, input: Any = None, metadata: dict | None = None,
-    ) -> LangfuseObs | None:
+    def start_trace(self, name: str, input: Any = None, metadata: dict | None = None) -> LangfuseObs | None:
         """建立一個頂層 trace，回傳 observation handle。
 
         Args:
@@ -68,12 +66,7 @@ class TracingClient:
         lf = self._ensure()
         if not lf:
             return None
-        obs = lf.start_observation(
-            name=name,
-            as_type="trace",
-            input=_mask_pii(input),
-            metadata=metadata or {},
-        )
+        obs = lf.start_observation(name=name, as_type="trace", input=_mask_pii(input), metadata=metadata or {})
         # 建立封裝對象，內部會處理 stack 管理
         return LangfuseObs(obs, self)
 
@@ -132,11 +125,7 @@ class LangfuseObs:
         client._observations.append(self)
 
     def start_generation(
-        self,
-        name: str,
-        model: str,
-        input: Any = None,
-        metadata: dict | None = None,
+        self, name: str, model: str, input: Any = None, metadata: dict | None = None
     ) -> LangfuseObs | None:
         """Start a generation observation (before the API call).
 
@@ -153,30 +142,15 @@ class LangfuseObs:
             LangfuseObs | None: Handle to end later, or None if tracing disabled.
         """
         return self._client._start_child(
-            self._obs,
-            name=name,
-            as_type="generation",
-            model=model,
-            input=input,
-            output=None,
-            metadata=metadata,
+            self._obs, name=name, as_type="generation", model=model, input=input, output=None, metadata=metadata
         )
 
     def span(
-        self,
-        name: str,
-        input: Any = None,
-        output: Any = None,
-        metadata: dict | None = None,
+        self, name: str, input: Any = None, output: Any = None, metadata: dict | None = None
     ) -> LangfuseObs | None:
         """記錄一個 span（工具執行、反思等）。"""
         return self._client._start_child(
-            self._obs,
-            name=name,
-            as_type="span",
-            input=input,
-            output=output,
-            metadata=metadata,
+            self._obs, name=name, as_type="span", input=input, output=output, metadata=metadata
         )
 
     def end(self, output: Any = None, usage: dict | None = None, metadata: dict | None = None):

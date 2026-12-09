@@ -10,6 +10,7 @@ from agentic_rag.agent.tools.list_files import list_files
 from agentic_rag.ingestion.loader import DocumentLoader
 from agentic_rag.ingestion.chunker import TextChunker
 
+
 @pytest.mark.asyncio
 async def test_large_file_ingestion_performance():
     """Test performance of loading and chunking a large file."""
@@ -33,7 +34,8 @@ async def test_large_file_ingestion_performance():
 
         print(f"\nLoad time: {load_time:.2f}s, Chunk time: {chunk_time:.2f}s for {len(chunks)} chunks")
         assert len(chunks) > 1000
-        assert chunk_time < 10.0 # Should be reasonably fast
+        assert chunk_time < 10.0  # Should be reasonably fast
+
 
 @pytest.mark.asyncio
 async def test_large_directory_listing_performance():
@@ -45,6 +47,7 @@ async def test_large_directory_listing_performance():
             (dir_path / f"file_{i}.txt").write_text("test")
 
         from agentic_rag.config import settings
+
         original_path = settings.file_search_path
         settings.file_search_path = str(dir_path)
 

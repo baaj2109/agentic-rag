@@ -57,17 +57,17 @@ async def test_calculator_uses_power_notation():
 async def test_tool_registry_definitions():
     registry = ToolRegistry()
     defs = registry.get_definitions()
-    assert len(defs) == 13
+    assert len(defs) == 14
     names = [d["function"]["name"] for d in defs]
     assert "retrieve" in names
     assert "file_search" in names
     assert "calculator" in names
-    assert "web_search" in names
     assert "list_files" in names
     assert "read_file" in names
     assert "tree" in names
     assert "submit_answer" in names
     assert "markitdown" in names
+    assert "web_search" in names
 
 
 @pytest.mark.asyncio
@@ -90,9 +90,7 @@ async def test_tool_execute_calculator():
 @pytest.mark.asyncio
 async def test_markitdown_converts_text_file():
     """markitdown converts a plain text file to markdown without error."""
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".txt", delete=False, encoding="utf-8"
-    ) as f:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
         f.write("Hello, world!")
         tmp = f.name
     try:
@@ -128,6 +126,7 @@ async def test_markitdown_security_blocked():
 async def test_markitdown_not_found():
     """markitdown returns error for non-existent files within the base path."""
     import tempfile
+
     tmpdir = tempfile.mkdtemp()
     try:
         result = await markitdown("nonexistent_file.pdf", base_path=tmpdir)
@@ -135,6 +134,7 @@ async def test_markitdown_not_found():
         assert "does not exist" in result
     finally:
         import shutil
+
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
@@ -144,9 +144,7 @@ async def test_markitdown_not_found():
 @pytest.mark.asyncio
 async def test_read_file_normal_utf8():
     """read_file reads a normal UTF-8 file successfully."""
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".txt", delete=False, encoding="utf-8"
-    ) as f:
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8") as f:
         f.write("line one\nline two\nline three")
         tmp = f.name
     try:

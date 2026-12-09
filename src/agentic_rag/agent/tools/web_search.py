@@ -22,7 +22,12 @@ async def web_search(query: str) -> str:
     url = f"https://html.duckduckgo.com/html/?q={query}"  # DuckDuckGo 的 HTML 版搜尋（不需要 API key）
     try:
         async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"})
+            resp = await client.get(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+                },
+            )
 
             if resp.status_code == 403:
                 return "Error: Web search service (DuckDuckGo) blocked the request. Please try again later or use local tools."
@@ -37,7 +42,9 @@ async def web_search(query: str) -> str:
                 # 檢查是否被轉導到機器人驗證
                 if "ddg" in resp.text.lower() and ("robot" in resp.text.lower() or "captcha" in resp.text.lower()):
                     return "Error: Web search triggered a CAPTCHA/bot detection. Please try a different query or local tools."
-                return "No web search results found. (The page structure might have changed or query returned no matches)"
+                return (
+                    "No web search results found. (The page structure might have changed or query returned no matches)"
+                )
 
             for item in items[:5]:
                 snippet = item.get_text(strip=True)

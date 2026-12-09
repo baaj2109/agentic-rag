@@ -28,6 +28,7 @@ class DebugStream(io.StringIO):
         super().__init__()
         self._log = log
         self._buf = ""
+        self._lines: list[str] = []
 
     def write(self, s: str) -> None:
         """緩衝直到收到換行，再整行寫入 debug log。
@@ -40,6 +41,7 @@ class DebugStream(io.StringIO):
             lines = self._buf.rstrip("\n").split("\n")
             for line in lines:
                 if line.rstrip():
+                    self._lines.append(line)
                     self._log.write(Text(line, style="dim cyan"))
             self._buf = ""
         super().write(s)
@@ -123,9 +125,7 @@ class Spinner:
 
     def _update(self) -> None:
         char = self._CHARS[self._idx % len(self._CHARS)]
-        self._widget.update(
-            f"[bold italic green]  {char}  Agent processing...[/bold italic green]"
-        )
+        self._widget.update(f"[bold italic green]  {char}  Agent processing...[/bold italic green]")
 
 
 class ChatLog(RichLog):
@@ -133,6 +133,20 @@ class ChatLog(RichLog):
 
     class DoubleClicked(Message):
         """Double-click detected on the chat log."""
+
+    async def _on_click(self, event: Click) -> None:
+        if event.chain >= 2:
+            self.post_message(self.DoubleClicked())
+            event.stop()
+        else:
+            await super()._on_click(event)
+
+
+class DebugLog(RichLog):
+    """RichLog that emits ``DoubleClicked`` on double-click for debug pane."""
+
+    class DoubleClicked(Message):
+        """Double-click detected on the debug log."""
 
     async def _on_click(self, event: Click) -> None:
         if event.chain >= 2:
@@ -157,10 +171,10 @@ class MessagePopup(Screen):
     }
     """
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, title: str = "History") -> None:
         super().__init__()
         self._text = text
-        self.title = "History"
+        self.title = title
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -214,7 +228,7 @@ class TUI(App):
         text-align: center;
     }
     #debug-log {
-        height: 8;
+        height: 16;
         border: round $error;
         margin: 0 1;
         display: none;
@@ -236,15 +250,16 @@ class TUI(App):
         """
         super().__init__()
         self._path = path
-        self._graph: AgentGraph | None = None          # agent graph, 在 on_mount 初始化
-        self._thread_id = "chat_session"                # LangGraph thread id
+        self._graph: AgentGraph | None = None  # agent graph, 在 on_mount 初始化
+        self._thread_id = "chat_session"  # LangGraph thread id
         self._ask_user_future: asyncio.Future[str] | None = None  # 等待使用者回覆 agent 提問
-        self._current_queue: list[str] = []             # agent 內部任務佇列 (add_to_queue)
-        self._agent_task: asyncio.Task | None = None    # 當前 agent 的 asyncio task
-        self._pending_questions: list[str] = []         # 等待處理的使用者問題
-        self._chat_messages: list[Any] = []             # chat-log 內容緩衝區
-        self._spinner: Spinner | None = None            # spinner 動畫實例
-        self._confirm_timer: Timer | None = None        # 5 秒 auto-dismiss timer
+        self._current_queue: list[str] = []  # agent 內部任務佇列 (add_to_queue)
+        self._agent_task: asyncio.Task | None = None  # 當前 agent 的 asyncio task
+        self._pending_questions: list[str] = []  # 等待處理的使用者問題
+        self._chat_messages: list[Any] = []  # chat-log 內容緩衝區
+        self._debug_stream: DebugStream | None = None  # debug stream for popup
+        self._spinner: Spinner | None = None  # spinner 動畫實例
+        self._confirm_timer: Timer | None = None  # 5 秒 auto-dismiss timer
 
     def compose(self) -> ComposeResult:
         """Build the widget tree: header, queue panel, chat log, debug pane, input."""
@@ -253,46 +268,39 @@ class TUI(App):
         yield ChatLog(id="chat-log", highlight=True, markup=True)
         yield Static(id="spinner")
         yield Static(id="cancel-confirm")
-        yield RichLog(id="debug-log", highlight=True, markup=True)
+        yield DebugLog(id="debug-log", highlight=True, markup=True)
         yield HistoryInput(id="chat-input", placeholder="Type your message and press Enter...")
 
     # ── 訊息渲染 helper ──────────────────────────────────────────
 
     @staticmethod
     def _render_user_msg(text: str) -> Panel:
-        return Panel(
-            Text(text),
-            title="[bold cyan]You[/bold cyan]",
-            title_align="left",
-            border_style="cyan",
-        )
+        return Panel(Text(text), title="[bold cyan]You[/bold cyan]", title_align="left", border_style="cyan")
 
     @staticmethod
     def _render_agent_msg(md: str) -> Panel:
-        return Panel(
-            Markdown(md),
-            title="[bold green]Assistant[/bold green]",
-            title_align="left",
-            border_style="green",
-        )
+        return Panel(Markdown(md), title="[bold green]Assistant[/bold green]", title_align="left", border_style="green")
 
     @staticmethod
     def _render_ask_msg(q: str, hint: str) -> Panel:
         return Panel(
-            Text(f"{q}{hint}"),
-            title="[bold yellow]Agent asks[/bold yellow]",
+            Text(f"{q}{hint}"), title="[bold yellow]Agent asks[/bold yellow]", title_align="left", border_style="yellow"
+        )
+
+    @staticmethod
+    def _render_rewrite_msg(text: str) -> Panel:
+        return Panel(
+            Text(text, style="bright_white"),
+            title="[bold blue]Rewritten question[/bold blue]",
             title_align="left",
-            border_style="yellow",
+            border_style="blue",
+            subtitle="(query after rewrite / expansion)",
+            subtitle_align="left",
         )
 
     @staticmethod
     def _render_error_msg(e: str) -> Panel:
-        return Panel(
-            Text(e, style="red"),
-            title="[bold red]Error[/bold red]",
-            title_align="left",
-            border_style="red",
-        )
+        return Panel(Text(e, style="red"), title="[bold red]Error[/bold red]", title_align="left", border_style="red")
 
     @staticmethod
     def _render_separator() -> Text:
@@ -342,7 +350,7 @@ class TUI(App):
 
         # DEBUG 模式時顯示 debug pane
         if settings.debug:
-            self.query_one("#debug-log", RichLog).styles.display = "block"
+            self.query_one("#debug-log", DebugLog).styles.display = "block"
 
         self._graph = AgentGraph()
         self._spinner = Spinner(self.query_one("#spinner", Static))
@@ -357,15 +365,11 @@ class TUI(App):
         parts = []
         # 顯示等待中的使用者問題
         if self._pending_questions:
-            lines = "\n".join(
-                f"[bold yellow]▶[/bold yellow] {q}" for q in self._pending_questions
-            )
+            lines = "\n".join(f"[bold yellow]▶[/bold yellow] {q}" for q in self._pending_questions)
             parts.append(f"[bold yellow]Pending Questions[/bold yellow]\n{lines}")
         # 顯示 agent 內部的任務佇列（add_to_queue 累積的）
         if self._current_queue:
-            lines = "\n".join(
-                f"[bold magenta]◉[/bold magenta] {task}" for task in self._current_queue
-            )
+            lines = "\n".join(f"[bold magenta]◉[/bold magenta] {task}" for task in self._current_queue)
             parts.append(f"[bold magenta]Task Queue[/bold magenta]\n{lines}")
         if parts:
             qlog.write(Panel("\n\n".join(parts), border_style="magenta"))
@@ -392,6 +396,7 @@ class TUI(App):
                 elif isinstance(content, Markdown):
                     # parts.append(str(content))
                     from rich.console import Console
+
                     console = Console()
                     with console.capture() as capture:
                         console.print(content)
@@ -406,6 +411,14 @@ class TUI(App):
         """Open a popup with selectable conversation text on double-click."""
         text = self._build_conversation_text()
         self.push_screen(MessagePopup(text))
+
+    def on_debug_log_double_clicked(self, event: DebugLog.DoubleClicked) -> None:
+        """Open a popup with selectable debug text on double-click."""
+        if self._debug_stream and self._debug_stream._lines:
+            text = "\n".join(self._debug_stream._lines)
+        else:
+            text = "(no debug output)"
+        self.push_screen(MessagePopup(text, title="Debug Log"))
 
     def key_escape(self) -> None:
         """Cancel the current agent task with double-ESC confirmation."""
@@ -432,9 +445,7 @@ class TUI(App):
             self._stop_spinner()
         self._ask_user_future = None
         self._focus_input()
-        self._add_chat_message(
-            Text("Cancelled", style="yellow")
-        )
+        self._add_chat_message(Text("Cancelled", style="yellow"))
 
     def _dismiss_cancel_confirm(self) -> None:
         """Hide the cancel-confirm bar."""
@@ -503,11 +514,7 @@ class TUI(App):
             self._start_spinner()
 
             # 註冊 on_ask_user callback：agent 需要使用者回覆時暫停並等輸入
-            async def handle_ask_user(
-                q: str,
-                options: list[str] | None = None,
-                allow_other: bool = True,
-            ) -> str:
+            async def handle_ask_user(q: str, options: list[str] | None = None, allow_other: bool = True) -> str:
                 """Handle agent asking the user a question.
 
                 Args:
@@ -534,29 +541,52 @@ class TUI(App):
 
             self._graph.on_ask_user = handle_ask_user
 
-            async def handle_status(msg: str):
-                self._add_chat_message(
-                    Text(f"  {msg}", style = "dim italic"),
-                    add_sep = False,
-                )
-            self._graph.on_status = handle_status
-            # DEBUG=True 時將 stdout 的 print() 導到 debug pane
+            async def handle_rewrite(text: str) -> None:
+                """Show the rewritten (expanded) question as its own chat bubble."""
+                self._add_chat_message(self._render_rewrite_msg(text))
+
+            self._graph.on_rewrite = handle_rewrite
+
             if settings.debug:
-                debug_log = self.query_one("#debug-log", RichLog)
+                self._add_chat_message(
+                    Text(f"  [DEBUG] file_search_path: {self._path}", style="bold yellow"), add_sep=False
+                )
+
+                async def handle_status(msg: str):
+                    if msg.startswith("Switching to") or msg.startswith("Plan:"):
+                        self._add_chat_message(Text(f"  [DEBUG] {msg}", style="bold yellow"), add_sep=False)
+                    else:
+                        self._add_chat_message(Text(f"  {msg}", style="dim italic"), add_sep=False)
+
+                self._graph.on_status = handle_status
+                debug_log = self.query_one("#debug-log", DebugLog)
                 debug_log.clear()
-                ctx = redirect_stdout(DebugStream(debug_log))
+                self._debug_stream = DebugStream(debug_log)
+                ctx = redirect_stdout(self._debug_stream)
             else:
+
+                async def handle_status(msg: str):
+                    if "[" in msg and ("[/" in msg or "]" in msg):
+                        self._add_chat_message(Text.from_markup(f"  {msg}"), add_sep=False)
+                    else:
+                        self._add_chat_message(Text(f"  {msg}", style="dim italic"), add_sep=False)
+
+                self._graph.on_status = handle_status
                 ctx = self._nullcontext()
 
             with ctx:
                 # 執行 LangGraph agent 主流程
                 result = await self._graph.query(
-                    question, thread_id=self._thread_id, file_search_path=self._path
+                    question, thread_id=self._thread_id, file_search_path=self._path, allow_web_search=False
                 )
 
                 # 更新 agent 內部任務佇列顯示
                 self._current_queue = result.input_queue
                 self._refresh_queue_display()
+
+                # 同步 agent 內部變更的路徑回 TUI
+                if result.file_search_path:
+                    self._path = result.file_search_path
 
                 # 顯示最終回答（Markdown 渲染）
                 self._add_chat_message(self._render_agent_msg(result.answer))
@@ -582,11 +612,14 @@ class TUI(App):
     @staticmethod
     def _nullcontext():
         """A no-op context manager for the non-DEBUG path."""
+
         class _NullContext:
             def __enter__(self):
                 return None
+
             def __exit__(self, *args):
                 pass
+
         return _NullContext()
 
     async def _cleanup(self) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 import asyncio
 from rich.prompt import Prompt
 
+
 async def ask_user(question: str, options: list[str] | None = None, allow_other: bool = True) -> str:
     """Ask the user a question with optional choices and wait for their response.
 
@@ -16,6 +17,7 @@ async def ask_user(question: str, options: list[str] | None = None, allow_other:
     Returns:
         The user's response text.
     """
+
     def _ask():
         prompt_text = f"\n[bold yellow]Agent is asking:[/bold yellow] {question}"
 

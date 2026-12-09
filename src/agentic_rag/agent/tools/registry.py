@@ -2,7 +2,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentic_rag.agent.tools import calculator, list_files, markitdown, read_file, web_search, tree, set_base_path, get_base_path, ask_user, add_to_queue
+from agentic_rag.agent.tools import (
+    calculator,
+    decompose,
+    list_files,
+    markitdown,
+    read_file,
+    web_search,
+    tree,
+    set_base_path,
+    get_base_path,
+    ask_user,
+    add_to_queue,
+)
 
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
@@ -17,14 +29,16 @@ class ToolRegistry:
     function definitions for the LLM.
     """
 
-    def __init__(self, vector_store: VectorStore | None = None):
+    def __init__(self, vector_store: VectorStore | None = None, on_status=None):
         """Initialize the registry with tools and their dependencies.
 
         Args:
             vector_store: Optional vector store instance. Defaults to a new VectorStore.
+            on_status: Optional status callback for progress display.
         """
         self.store = vector_store or VectorStore()
         self.embeddings = EmbeddingClient()
+        self._on_status = on_status
         self._tools: dict[str, Any] = {
             "retrieve": self.retrieve,
             "file_search": self.file_search,
@@ -38,7 +52,12 @@ class ToolRegistry:
             "ask_user": self.ask_user,
             "add_to_queue": self.add_to_queue,
             "markitdown": self.markitdown,
+            "decompose": self.decompose,
         }
+
+    def get_names(self) -> set[str]:
+        """Return the names of all registered tools."""
+        return {d["function"]["name"] for d in self.get_definitions()}
 
     def get_definitions(self) -> list[dict]:
         """Return the OpenAI function calling definitions for all registered tools.
@@ -51,15 +70,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "retrieve",
-                    "description": "Search indexed documents (PDFs, markdown, text) by semantic meaning. Use for questions about concepts, summaries, or explanations found in documentation. NOT suitable for finding code structure, route definitions, class/function signatures, or API endpoints — use file_search instead.",
+                    "description": "Semantic search of indexed documents. For concepts, summaries, explanations. NOT for code/structure — use file_search.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "Semantic search query",
-                            }
-                        },
+                        "properties": {"query": {"type": "string", "description": "Semantic search query"}},
                         "required": ["query"],
                     },
                 },
@@ -68,18 +82,14 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "file_search",
-                    "description": "Search source code and file contents using ripgrep. Best for finding code patterns: route/endpoint definitions (@app.route, @router, @manager.route), function/class definitions, import statements, specific variable names, or any exact text pattern. Supports regex. Use this for questions about APIs, code structure, or implementation details.",
+                    "description": "Regex search of file contents (ripgrep). Returns matching lines with line numbers + context. Use for factual lookups and code search. Search by SPECIFIC KEYWORD (e.g. 'Harriet Lane'), not long phrases. DO NOT use glob — it filters by extension and may return zero results. After finding matches, use read_file(offset=N) to read context around the matching line.",
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "pattern": {
                                 "type": "string",
-                                "description": "Search pattern (regex supported, e.g. '@manager\\.route', 'def get_', 'class \\w+')",
-                            },
-                            "glob": {
-                                "type": "string",
-                                "description": "File glob pattern, e.g. '*.py', '*.md', '*.txt' (default: all files)",
-                            },
+                                "description": "Regex pattern (e.g. 'def get_', 'Harriet Lane')",
+                            }
                         },
                         "required": ["pattern"],
                     },
@@ -89,15 +99,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "tree",
-                    "description": "Generate a detailed, visual hierarchical tree of directory structure. CALL THIS FIRST when exploring a new codebase or directory to understand the layout.",
+                    "description": "Show directory structure as a tree. Use first when exploring a new codebase.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "directory": {
-                                "type": "string",
-                                "description": "Subdirectory path relative to project root (optional).",
-                            }
-                        },
+                        "properties": {"directory": {"type": "string", "description": "Subdirectory (optional)"}},
                     },
                 },
             },
@@ -105,15 +110,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "calculator",
-                    "description": "Evaluate a mathematical expression",
+                    "description": "Evaluate a math expression",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "expression": {
-                                "type": "string",
-                                "description": "Math expression, e.g. '2 + 2' or 'sqrt(16)'",
-                            }
-                        },
+                        "properties": {"expression": {"type": "string", "description": "Math expression, e.g. '2+2'"}},
                         "required": ["expression"],
                     },
                 },
@@ -122,15 +122,27 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "list_files",
-                    "description": "List all files in a directory of the project. Defaults to the project root. Specify a subdirectory (e.g. 'src', 'docs') to list its contents.",
+                    "description": "List files in a directory. Use before file_search when unsure of filenames.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"directory": {"type": "string", "description": "Subdirectory (optional)"}},
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "decompose",
+                    "description": "Split multi-hop question into independent sub-questions, answer each with isolated mini-agent. After results return, combine and call submit_answer.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "directory": {
+                            "questions": {
                                 "type": "string",
-                                "description": "Subdirectory to list (optional — defaults to project root)",
+                                "description": 'JSON array of sub-questions, e.g. ["question1", "question2"]',
                             }
                         },
+                        "required": ["questions"],
                     },
                 },
             },
@@ -138,15 +150,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "web_search",
-                    "description": "Search the web for current information when local files are insufficient",
+                    "description": "Search the web (DuckDuckGo) for facts not present in the local files. Use ONLY after ~2 failed local searches. Returns short snippets.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "Web search query",
-                            }
-                        },
+                        "properties": {"query": {"type": "string", "description": "Search query"}},
                         "required": ["query"],
                     },
                 },
@@ -155,18 +162,15 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "submit_answer",
-                    "description": "Provide the final answer. Call this when you have enough information.",
+                    "description": "Submit final answer. Only concrete facts (names, dates, numbers). NEVER summaries.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "answer": {
-                                "type": "string",
-                                "description": "Your comprehensive final answer",
-                            },
+                            "answer": {"type": "string", "description": "Final answer"},
                             "sources": {
                                 "type": "array",
                                 "items": {"type": "string"},
-                                "description": "List of sources you referenced",
+                                "description": "Sources referenced",
                             },
                         },
                         "required": ["answer"],
@@ -177,15 +181,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "set_base_path",
-                    "description": "Change the base directory for all file operations. Use this when you need to explore a different project or if the user explicitly asks to switch directories. You must call `ask_user` first to confirm, then call this tool to perform the switch.",
+                    "description": "Change base directory for file operations. Call ask_user first to confirm.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Absolute path to the new base directory.",
-                            }
-                        },
+                        "properties": {"path": {"type": "string", "description": "Absolute path to new directory"}},
                         "required": ["path"],
                     },
                 },
@@ -194,27 +193,14 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "ask_user",
-                    "description": "Ask the user a question to get permission, clarification, or missing information. Use this before performing sensitive operations like switching project directories. When asking for path-switching permission, also pass the target directory as the `path` parameter. Can provide a list of options for the user to select.",
+                    "description": "Ask user a question for permission or clarification. Use before switching directories.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "question": {
-                                "type": "string",
-                                "description": "The question to ask the user.",
-                            },
-                            "options": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Optional list of choices for the user to select from.",
-                            },
-                            "allow_other": {
-                                "type": "boolean",
-                                "description": "Whether to allow the user to input a custom response if options are provided.",
-                            },
-                            "path": {
-                                "type": "string",
-                                "description": "When asking for permission to switch directories, pass the target absolute path here.",
-                            },
+                            "question": {"type": "string", "description": "Question to ask"},
+                            "options": {"type": "array", "items": {"type": "string"}, "description": "Choice options"},
+                            "allow_other": {"type": "boolean", "description": "Allow custom input"},
+                            "path": {"type": "string", "description": "Target directory for path-switch permission"},
                         },
                         "required": ["question"],
                     },
@@ -224,26 +210,18 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "get_base_path",
-                    "description": "Get the current base directory used for file-based tool calls. CALL THIS whenever the user asks for the current path or directory. DO NOT attempt to find this information by reading source files like settings.py or config files.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {},
-                    },
+                    "description": "Get current base directory.",
+                    "parameters": {"type": "object", "properties": {}},
                 },
             },
             {
                 "type": "function",
                 "function": {
                     "name": "add_to_queue",
-                    "description": "Add a new task to the agent's input queue for sequential processing. Use this if you have multiple tasks and want to queue them up.",
+                    "description": "Queue a task for sequential processing.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "task": {
-                                "type": "string",
-                                "description": "The task description to be added to the queue.",
-                            }
-                        },
+                        "properties": {"task": {"type": "string", "description": "Task description"}},
                         "required": ["task"],
                     },
                 },
@@ -252,22 +230,13 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "read_file",
-                    "description": "Read the full contents of a file. Use after list_files to inspect README, config files, source code, or any file by path. If the file is large, use offset to read in chunks.",
+                    "description": "Read file lines. Prefer file_search first — use read_file only for more context. Set 'offset' to the line number from file_search results.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Absolute or relative path to the file",
-                            },
-                            "max_lines": {
-                                "type": "integer",
-                                "description": "Maximum lines to read (default: 1000)",
-                            },
-                            "offset": {
-                                "type": "integer",
-                                "description": "Line number to start from (0-indexed, default: 0). Use after a truncated read to get the next chunk.",
-                            },
+                            "path": {"type": "string", "description": "File path"},
+                            "max_lines": {"type": "integer", "description": "Max lines (default 1000)"},
+                            "offset": {"type": "integer", "description": "Start line (0-indexed)"},
                         },
                         "required": ["path"],
                     },
@@ -277,15 +246,10 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "markitdown",
-                    "description": "Convert a non-text file (PDF, DOCX, XLSX, PPTX, image, HTML, etc.) to Markdown using MarkItDown and save it to the temp folder. Use this when read_file fails with a UTF-8 decode error, or when you explicitly need to extract text from a binary/document file.",
+                    "description": "Convert binary file (PDF/DOCX/etc) to Markdown. Only if read_file fails with decode error.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "path": {
-                                "type": "string",
-                                "description": "Absolute or relative path to the file to convert",
-                            },
-                        },
+                        "properties": {"path": {"type": "string", "description": "File path"}},
                         "required": ["path"],
                     },
                 },
@@ -307,9 +271,16 @@ class ToolRegistry:
         if not fn:
             return f"Error: unknown tool '{name}'"
 
-        # Inject file_search_path for relevant tools
         if name in ("list_files", "read_file", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path
+        if name == "file_search" and "pattern" not in arguments and "query" in arguments:
+            arguments["pattern"] = arguments.pop("query")
+        if name == "decompose":
+            arguments["file_search_path"] = file_search_path
+            arguments["on_status"] = self._on_status
+            arguments.setdefault("allow_web_search", False)
+            arguments.setdefault("max_steps", None)
+            arguments.setdefault("spec", None)
 
         try:
             return await fn(**arguments)
@@ -329,3 +300,4 @@ ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve
 ToolRegistry.file_search = staticmethod(_file_search.file_search)
 ToolRegistry.markitdown = staticmethod(markitdown.markitdown)
+ToolRegistry.decompose = staticmethod(decompose.decompose)

@@ -27,17 +27,16 @@ class VectorStore:
             collection_name: Name of the collection to use. Defaults to "documents".
         """
         # 根據設定選擇 ChromaDB 連線模式，並使用快取避免重複建立 Client
-        cache_key = f"{settings.vector_store_type}:{settings.chroma_host}:{settings.chroma_port}:{settings.chroma_persist_dir}"
+        cache_key = (
+            f"{settings.vector_store_type}:{settings.chroma_host}:{settings.chroma_port}:{settings.chroma_persist_dir}"
+        )
 
         with VectorStore._lock:
             if cache_key in VectorStore._client_cache:
                 self.client = VectorStore._client_cache[cache_key]
             else:
                 if settings.vector_store_type == "http":
-                    self.client = chromadb.HttpClient(
-                        host=settings.chroma_host,
-                        port=settings.chroma_port,
-                    )
+                    self.client = chromadb.HttpClient(host=settings.chroma_host, port=settings.chroma_port)
                 else:
                     # 本地持久化儲存
                     persist = str(Path(settings.chroma_persist_dir).absolute())
@@ -45,10 +44,7 @@ class VectorStore:
                 VectorStore._client_cache[cache_key] = self.client
 
         # 取得或建立 collection，使用餘弦相似度作為距離度量
-        self.collection = self.client.get_or_create_collection(
-            name=collection_name,
-            metadata={"hnsw:space": "cosine"},
-        )
+        self.collection = self.client.get_or_create_collection(name=collection_name, metadata={"hnsw:space": "cosine"})
 
     MAX_BATCH_SIZE = 4161  # ChromaDB 批次寫入上限
     DISTANCE_THRESHOLD = 0.5  # 相似度門檻（餘弦距離，越小越相關）
@@ -84,10 +80,7 @@ class VectorStore:
         Returns:
             list of Chunk objects ordered by relevance.
         """
-        kwargs = {
-            "n_results": query.top_k,
-            "include": ["documents", "metadatas", "distances"],
-        }
+        kwargs = {"n_results": query.top_k, "include": ["documents", "metadatas", "distances"]}
         # 優先使用預先計算好的向量嵌入
         if embeddings:
             kwargs["query_embeddings"] = embeddings
@@ -129,8 +122,7 @@ class VectorStore:
             pass
         # 刪除後重新建立空 collection
         self.collection = self.client.get_or_create_collection(
-            name=self.collection.name,
-            metadata={"hnsw:space": "cosine"},
+            name=self.collection.name, metadata={"hnsw:space": "cosine"}
         )
 
     def count(self) -> int:

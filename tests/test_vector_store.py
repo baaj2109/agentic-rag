@@ -19,6 +19,7 @@ def store():
     yield vs
     vs.delete_collection()
     import shutil
+
     shutil.rmtree(tmp, ignore_errors=True)
     if old:
         os.environ["CHROMA_PERSIST_DIR"] = old
@@ -42,10 +43,7 @@ async def test_search_empty(store: VectorStore):
 
 @pytest.mark.asyncio
 async def test_search_with_text(store: VectorStore):
-    chunks = [
-        Chunk(content="The quick brown fox", id="c1"),
-        Chunk(content="lazy dog sleeping", id="c2"),
-    ]
+    chunks = [Chunk(content="The quick brown fox", id="c1"), Chunk(content="lazy dog sleeping", id="c2")]
     store.add_chunks(chunks)
     results = store.search(Query(text="fox", top_k=5))
     assert len(results) >= 1
@@ -82,10 +80,7 @@ async def test_add_chunks_auto_id(store: VectorStore):
 
 @pytest.mark.asyncio
 async def test_search_with_embeddings(store: VectorStore):
-    chunks = [
-        Chunk(content="cat sat on mat", id="e1"),
-        Chunk(content="dog ran in park", id="e2"),
-    ]
+    chunks = [Chunk(content="cat sat on mat", id="e1"), Chunk(content="dog ran in park", id="e2")]
     store.add_chunks(chunks)
     results = store.search(Query(text="cat", top_k=5))
     assert len(results) > 0

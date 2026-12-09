@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+
 async def add_to_queue(task: str) -> str:
     """Add a new task to the agent's input queue for sequential processing.
 

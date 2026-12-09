@@ -33,6 +33,17 @@
 
 **核心概念**：LLM 在每一步自主決定要「檢索知識庫」、「搜尋網路」、「計算數學」，還是「給出最終答案」，類似 AutoGPT 的思考-行動循環。
 
+## 互動式架構圖（Archify）
+
+以 [Archify](https://github.com/) 產生的互動式圖集（支援 Light/Dark、縮放、搜尋、匯出），位於 `docs/archify/`：
+
+- [總覽入口](docs/archify/index.html)
+- [Chapter 1 — Agent 架構總覽（Components）](docs/archify/agent-architecture.html)
+- [Chapter 2 — ReAct 執行流程（Workflow）](docs/archify/agent-workflow.html)
+- [Chapter 3 — 多跳分解序列（Sequence）](docs/archify/agent-sequence.html)
+- [Chapter 4 — 檔案發現與檢索資料流（Data Flow）](docs/archify/agent-dataflow.html)
+- [Chapter 5 — AgentState 生命週期（Lifecycle）](docs/archify/agent-lifecycle.html)
+
 ## 專案結構
 
 ```
@@ -51,6 +62,8 @@ agentic_rag/
     │   └── client.py      # OpenAI / Anthropic / Ollama 抽象層
     ├── agent/
     │   ├── graph.py       # LangGraph ReAct loop（agent ↔ tool）
+    │   ├── graph_spec.py  # GraphSpec：節點／工具／步數上限的宣告式設定
+    │   ├── rewrite.py     # 問題改寫 + 語意漂移驗證（確定性檢查／LLM 裁判）
     │   └── tools.py       # 檢索、計算機、網頁搜尋、final_answer
     ├── api.py             # FastAPI REST API
     ├── cli.py             # Typer 命令列介面
@@ -164,6 +177,90 @@ LLM 在每輪自主選擇工具：
 | `web_search` | 搜尋網路（本地資訊不足時） |
 | `calculator` | 數學計算 |
 | `submit_answer` | 給出最終答案，結束循環 |
+
+### 調整 Graph 結構（GraphSpec）
+
+節點、工具與步數上限都是設定而非硬編碼，做 A/B 實驗不需要改程式碼。
+
+目前可開關的節點：`planner`、`auto_decompose`、`agent`、`execute_tool`、`reflect`。
+（`agent` 與 `execute_tool` 構成 ReAct 主迴圈，不允許停用。）
+
+```bash
+# 看目前生效的設定
+agentic-rag graph --validate
+
+# 臨時停用某個節點／工具，並重新產生流程圖
+agentic-rag graph --disable-node reflect --disable-tool ask_user
+
+# 用 profiles/<name>.yaml 描述一組實驗設定
+agentic-rag graph -p frames_local
+```
+
+`.env` 對應的設定（`profiles/*.yaml` 會先載入，這裡的設定再疊加上去）：
+
+```dotenv
+agent_profile = frames_local        # profiles/frames_local.yaml
+agent_disabled_nodes = reflect      # 逗號分隔
+agent_disabled_tools = ask_user     # 逗號分隔
+agent_rewrite_enabled = false       # 不改寫問題，直接進 planner
+agent_rewrite_verify = verify       # 改寫驗證：off | heuristic | verify
+```
+
+`profiles/frames_local.yaml`：
+
+```yaml
+name: frames_local
+disabled_tools: [web_search, ask_user]
+rewrite_enabled: false
+max_steps: 30
+sub_agent_max_steps: 3
+```
+
+程式內也可以直接傳：
+
+```python
+AgentGraph(spec=GraphSpec(disabled_nodes={"reflect"}, disabled_tools={"ask_user"}))
+```
+
+行為說明：
+
+- 停用的節點仍會出現在流程圖中，但執行時會走一條明確的 bypass（`reflect` 停用＝有答案就
+  直接收、不再二次驗證；`planner` 停用＝清空計畫讓 agent 自己推理）。router 與邊不變，
+  所以拓撲不會被改寫出錯。
+- 停用 `ask_user` 時，`set_base_path` 改為非互動式直接切換（沒有確認工具就無法取得確認），
+  對應的 prompt 規則也會改寫。
+- 停用工具會同時從工具清單、prompt 規則與執行期被移除；模型若仍呼叫會收到明確拒絕。
+- 名稱拼錯或停用必要節點會直接報錯並列出合法名稱。
+
+### 改寫驗證（rewrite drift detection）
+
+`REWRITE_PROMPT` 會要求模型「不得改變原意、不得捏造事實、不得丟掉時間錨點」，但 prompt
+沒有強制力：一旦改寫把 `holders` 寫成 `hosted`、刪掉 `as of August 1, 2024`，錯誤會一路
+靜靜傳到檢索階段，界面上看起來完全正常。因此改寫結果會在送出前被驗證：
+
+1. **確定性檢查**（零額外 LLM 呼叫）擋下：時間錨點遺失、憑空出現的專有名詞／數字、
+   問題主體詞被替換、已知同義詞對調（`holder`→`hosted`、`mother`→`maiden name`）、
+   輸出前導語或長度暴增、以及把研究問題改寫成切目錄請求。
+2. **LLM 裁判**只在確定性檢查報錯時才啟用，專門仲裁「是真漂移還是規則誤判」
+   （`trophy`→`championship` 這種完全同義改寫只有語意比較分得出來）。
+3. 被判定漂移時，帶著違規理由請模型重寫一次；仍不通過就**退回原問題**
+   （原問題永遠是合法查詢），並在狀態列顯示原因。
+
+```dotenv
+agent_rewrite_verify = verify             # off | heuristic | verify
+agent_rewrite_verify_retries = 1          # 帶原因重試幾次才退回
+```
+
+| 模式 | 行為 | 每次查詢的額外呼叫 |
+| --- | --- | --- |
+| `off` | 不驗證（等同舊行為） | 0 |
+| `heuristic` | 只用確定性檢查＋重試 | 0～1 |
+| `verify` | 確定性檢查＋裁判仲裁＋重試 | 0～2 |
+
+覆蓋率門檻（英文 85%、中文 90%）在 `rewrite.py` 頂部常數，不做成設定項。
+
+> 想知道驗證到底幫到還是反而掉分，用 `agent_rewrite_verify=off` 跑一次對照組。
+> 因為退回原問題會讓檢索關鍵詞變差，這是這項功能唯一需要實測確認的取捨。
 
 ## 多機器部署
 
@@ -286,7 +383,7 @@ p = DSPyCompilationPipeline()
 
 # 載入訓練資料
 trainset = []
-with open('./logs/trainset.jsonl') as f:
+with open("./logs/trainset.jsonl") as f:
     for line in f:
         trainset.append(json.loads(line))
 
@@ -294,7 +391,7 @@ with open('./logs/trainset.jsonl') as f:
 optimized = p.compile_reflect(trainset)
 
 # 儲存最佳化後的 prompts
-optimized.save('./optimized/')
+optimized.save("./optimized/")
 ```
 
 **3. 評估**
@@ -315,7 +412,7 @@ print(f'Accuracy: {metrics[\"accuracy\"]:.2%}')
 if settings.dspy_enabled:
     reflector = DSPyReflector()
     # 可載入預先 compile 好的 module
-    reflector.load('./optimized/reflect_module.json')
+    reflector.load("./optimized/reflect_module.json")
     ok, feedback = await reflector.call(question, answer, chunks)
 ```
 
