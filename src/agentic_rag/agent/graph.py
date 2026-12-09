@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import hashlib
 import json
 import re
@@ -72,6 +73,8 @@ def _parse_reflect_json(content: str) -> dict | None:
 
 from agentic_rag.agent.executor import ExecutorMixin
 from agentic_rag.agent.planner import PlannerMixin
+
+logger = logging.getLogger(__name__)
 from agentic_rag.agent.reflector import ReflectorMixin
 
 
@@ -125,15 +128,15 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         """
         if not settings.debug:
             return
-        print(f"\n─── [{node}] ───")
+        logger.debug("\n─── [%s] ───", node)
         if isinstance(input_data, dict):
             for k, v in input_data.items():
                 s = str(v)
-                print(f"  in.{k} = {s[:200]}{'…' if len(s) > 200 else ''}")
+                logger.debug("  in.%s = %s", k, f"{s[:200]}{'…' if len(s) > 200 else ''}")
         if isinstance(output_data, dict):
             for k, v in output_data.items():
                 s = str(v)
-                print(f"  out.{k} = {s[:200]}{'…' if len(s) > 200 else ''}")
+                logger.debug("  out.%s = %s", k, f"{s[:200]}{'…' if len(s) > 200 else ''}")
 
     @staticmethod
     def _recursion_limit(max_steps: int) -> int:
