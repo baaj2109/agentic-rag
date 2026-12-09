@@ -8,16 +8,24 @@
 使用者 → [CLI / API / Web UI]
                 │
                 ▼
-       ┌──────────────────────┐
-       │     ReAct Loop       │
-       │                      │
-       │  agent ──→ execute_tool
-       │    ↑           │     │
-       │    │           ▼     │
-       │    └──── reflect ◄───┘
-       │          │
-       │     SUFFICIENT? ──→ END
-       └──────────────────────┘
+       ┌──────────────────────────────────────┐
+       │           AgentGraph (LangGraph)      │
+       │                                      │
+       │  query() → rewrite → planner(+discover)
+       │                │
+       │                ▼
+       │         auto_decompose (optional)
+       │                │
+       │                ▼
+       │  ┌─── ReAct Loop ───┐
+       │  │  agent ──→ execute_tool
+       │  │    ↑           │     │
+       │  │    │           ▼     │
+       │  │    └──── reflect ◄───┘
+       │  │          │
+       │  │     SUFFICIENT? ──→ END
+       │  └──────────────────────┘
+       └──────────────────────────────────────┘
                 │
      ┌──────────┼──────────┐
      ▼          ▼          ▼
@@ -32,6 +40,8 @@
 ```
 
 **核心概念**：LLM 在每一步自主決定要「檢索知識庫」、「搜尋網路」、「計算數學」，還是「給出最終答案」，類似 AutoGPT 的思考-行動循環。
+
+> 更完整的互動式架構圖（含 GraphSpec、多跳分解、狀態機等）請見 [docs/archify/](docs/archify/)。
 
 ## 互動式架構圖（Archify）
 
