@@ -117,30 +117,17 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
     return 0.0
 
 
-async def run_frames_eval(
-    limit: int = 50, max_steps: int = 30, output: str | None = None, verbose: bool = True
+async def run_wiki_eval(
+    rows: list[dict],
+    max_steps: int = 30,
+    output: str | None = None,
+    verbose: bool = True,
+    category: str = "frames",
 ) -> list[EvalResult]:
-    """Run agent evaluation on the FRAMES benchmark.
+    """Shared evaluation loop over a list of {question, gold_answer, wiki_links}."""
+    n_queries = len(rows)
+    print(f"Running {n_queries} queries")
 
-    Each question's Wikipedia articles are written to a temporary directory.
-    The agent searches through them using ``file_search`` and ``read_file``,
-    then synthesises an answer — matching how the agent is designed to work
-    during codebase exploration.
-    """
-    try:
-        from datasets import load_dataset
-    except ImportError:
-        raise ImportError("Install datasets: uv add datasets")
-
-    print("Loading FRAMES dataset from HuggingFace...")
-    dataset = load_dataset(FRAMES_DATASET, split="test")  # nosec B615
-    total = len(dataset)
-    if limit and limit < total:
-        dataset = dataset.select(range(limit))
-    n_queries = len(dataset)
-    print(f"Running {n_queries} queries from FRAMES ({n_queries}/{total} total)")
-
-    # Eval mode: auto-confirm any user prompts so batch runs don't hang
     async def _auto_confirm(question: str) -> str:
         return "yes"
 
@@ -150,18 +137,20 @@ async def run_frames_eval(
 
     headers = {"User-Agent": "agentic-rag/0.1.0 (eval; mailto:user@example.com)"}
     async with httpx.AsyncClient(timeout=30.0, headers=headers) as client:
-        for i, sample in enumerate(dataset):
-            question = sample["Prompt"]
-            gold_answer = sample.get("Answer", "")
-            raw_links = sample.get("wiki_links", []) or []
+        for i, sample in enumerate(rows):
+            question = sample["question"] if "question" in sample else sample["Prompt"]
+            gold_answer = sample.get("gold_answer", sample.get("Answer", ""))
+            raw_links = sample.get("wiki_links", sample.get("wiki_links", []))
             if isinstance(raw_links, str):
-                raw_links = ast.literal_eval(raw_links)
+                try:
+                    raw_links = ast.literal_eval(raw_links)
+                except (ValueError, SyntaxError):
+                    raw_links = [raw_links]
 
             if verbose:
                 print(f"\n  [{i + 1}/{n_queries}] {question[:80]}...")
 
-            # Write articles to a temp directory for file_search + read_file
-            tmp_dir = Path(tempfile.mkdtemp(prefix="frames_"))
+            tmp_dir = Path(tempfile.mkdtemp(prefix="wiki_"))
             articles_written = 0
             try:
                 for url in raw_links:
@@ -177,7 +166,6 @@ async def run_frames_eval(
                 if verbose:
                     print(f"    Articles: {articles_written}  Gold: {gold_answer[:60]}")
 
-                # Run agent with file_search_path pointing to the temp articles
                 file_list = "\n".join(f"  - {f.name}" for f in sorted(tmp_dir.iterdir()))
                 strategy = f"""Available local files (each is a Wikipedia article in HTML format):
 {file_list}
@@ -197,7 +185,7 @@ Rules:
                 graph.on_status = noop
                 state = await graph.query(
                     question=question,
-                    thread_id=f"frames_{i}",
+                    thread_id=f"{category}_{i}",
                     allow_web_search=False,
                     file_search_path=str(tmp_dir),
                     system_prompt_suffix=strategy,
@@ -209,15 +197,16 @@ Rules:
 
             accuracy = await _frames_accuracy(state.answer or "", gold_answer, question, judge_llm)
 
-            # Parse tool calls
             tool_calls: list[ToolCallRecord] = []
             for msg in state.messages:
                 if msg.get("role") == "assistant" and msg.get("tool_calls"):
                     for tc in msg["tool_calls"]:
                         fn = tc.get("function", {})
-                        tool_calls.append(
-                            ToolCallRecord(name=fn.get("name", ""), arguments=json.loads(fn.get("arguments", "{}")))
-                        )
+                        try:
+                            args = json.loads(fn.get("arguments", "{}"))
+                        except (json.JSONDecodeError, TypeError):
+                            args = {}
+                        tool_calls.append(ToolCallRecord(name=fn.get("name", ""), arguments=args))
                 elif msg.get("role") == "tool":
                     if tool_calls:
                         tool_calls[-1].output = msg.get("content", "")
@@ -227,12 +216,12 @@ Rules:
             results.append(
                 EvalResult(
                     question=question,
-                    category="frames",
+                    category=category,
                     answer=state.answer or "",
                     finished=state.finished,
                     tool_calls=tool_calls,
                     reflect_failures=state.reflect_failures,
-                    total_iterations=max(0, max_steps - state.remaining_steps),  # consumed steps
+                    total_iterations=max(0, max_steps - state.remaining_steps),
                     latency_ms=elapsed,
                     correctness_score=accuracy,
                     groundedness_score=0.0,
@@ -243,14 +232,11 @@ Rules:
             )
 
             if verbose:
-                acc_label = "✓" if accuracy == 1.0 else "✗"
-                print(
-                    f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)"
-                )
+                acc_label = "\u2713" if accuracy == 1.0 else "\u2717"
+                print(f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)")
 
     await graph._tracer.ashutdown()
 
-    # Summary
     n = len(results)
     if n == 0:
         print("No queries evaluated.")
@@ -258,24 +244,56 @@ Rules:
     avg_acc = sum(r.correctness_score for r in results) / n
     avg_lat = sum(r.latency_ms for r in results) / n
     avg_iter = sum(r.total_iterations for r in results) / n
-
-    print(f"\n{'=' * 50}")
-    print(f"FRAMES Eval — {n} queries")
-    print(f"{'=' * 50}")
-    print(f"  Accuracy:       {avg_acc:.2%}")
-    print(f"  Avg Latency:    {avg_lat / 1000:.1f}s")
-    print(f"  Avg Steps:      {avg_iter:.1f}")
-    print(f"{'=' * 50}")
+    print(f"\n{'=' * 60}")
+    print(f"{category} Eval Summary ({n} queries)")
+    print(f"  Avg accuracy:   {avg_acc:.1%}")
+    print(f"  Avg latency:    {avg_lat / 1000:.1f}s")
+    print(f"  Avg iterations: {avg_iter:.1f}")
+    print(f"{'=' * 60}")
 
     if output:
-        Path(output).write_text(
-            json.dumps(
-                {"accuracy": avg_acc, "queries": n, "results": [r.model_dump() for r in results]},
-                indent=2,
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-        print(f"Report saved to {output}")
+        from agentic_rag.eval.reporter import export_report
+
+        export_report(results, output)
+        print(f"\nReport saved to {output}")
 
     return results
+
+
+async def run_frames_eval(
+    limit: int = 50, max_steps: int = 30, output: str | None = None, verbose: bool = True
+) -> list[EvalResult]:
+    """Run agent evaluation on the FRAMES benchmark.
+
+    Loads the HuggingFace dataset, normalises rows, and delegates to
+    :func:`run_wiki_eval`.
+    """
+    try:
+        from datasets import load_dataset
+    except ImportError:
+        raise ImportError("Install datasets: uv add datasets")
+
+    print("Loading FRAMES dataset from HuggingFace...")
+    dataset = load_dataset(FRAMES_DATASET, split="test")
+    total = len(dataset)
+    if limit and limit < total:
+        dataset = dataset.select(range(limit))
+
+    rows = []
+    for sample in dataset:
+        raw_links = sample.get("wiki_links", []) or []
+        if isinstance(raw_links, str):
+            try:
+                raw_links = ast.literal_eval(raw_links)
+            except (ValueError, SyntaxError):
+                raw_links = [raw_links]
+        rows.append(
+            {
+                "question": sample["Prompt"],
+                "gold_answer": sample.get("Answer", ""),
+                "wiki_links": raw_links,
+            }
+        )
+
+    print(f"Running {len(rows)} queries from FRAMES ({len(rows)}/{total} total)")
+    return await run_wiki_eval(rows, max_steps=max_steps, output=output, verbose=verbose, category="frames")
