@@ -8,6 +8,7 @@ from agentic_rag.agent.tools import (
     list_files,
     markitdown,
     read_file,
+    read_table,
     web_search,
     tree,
     set_base_path,
@@ -46,6 +47,7 @@ class ToolRegistry:
             "web_search": self.web_search,
             "list_files": self.list_files,
             "read_file": self.read_file,
+            "read_table": self.read_table,
             "tree": self.tree,
             "set_base_path": self.set_base_path,
             "get_base_path": self.get_base_path,
@@ -245,6 +247,22 @@ class ToolRegistry:
             {
                 "type": "function",
                 "function": {
+                    "name": "read_table",
+                    "description": "Extract a readable table from an HTML file. Use for ranking/list questions (e.g. tallest buildings, top 200). Returns matching rows with context.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string", "description": "File path"},
+                            "keyword": {"type": "string", "description": "Keyword to locate relevant rows"},
+                            "max_rows": {"type": "integer", "description": "Max rows to return (default 20)"},
+                        },
+                        "required": ["path"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "markitdown",
                     "description": "Convert binary file (PDF/DOCX/etc) to Markdown. Only if read_file fails with decode error.",
                     "parameters": {
@@ -271,7 +289,7 @@ class ToolRegistry:
         if not fn:
             return f"Error: unknown tool '{name}'"
 
-        if name in ("list_files", "read_file", "file_search", "tree", "get_base_path", "markitdown"):
+        if name in ("list_files", "read_file", "read_table", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path
         if name == "file_search" and "pattern" not in arguments and "query" in arguments:
             arguments["pattern"] = arguments.pop("query")
@@ -296,6 +314,7 @@ ToolRegistry.get_base_path = staticmethod(get_base_path.get_base_path)
 ToolRegistry.ask_user = staticmethod(ask_user.ask_user)
 ToolRegistry.add_to_queue = staticmethod(add_to_queue.add_to_queue)
 ToolRegistry.read_file = staticmethod(read_file.read_file)
+ToolRegistry.read_table = staticmethod(read_table.read_table)
 ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve
 ToolRegistry.file_search = staticmethod(_file_search.file_search)

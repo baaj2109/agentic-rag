@@ -57,7 +57,7 @@ async def test_calculator_uses_power_notation():
 async def test_tool_registry_definitions():
     registry = ToolRegistry()
     defs = registry.get_definitions()
-    assert len(defs) == 14
+    assert len(defs) == 15
     names = [d["function"]["name"] for d in defs]
     assert "retrieve" in names
     assert "file_search" in names
@@ -68,6 +68,7 @@ async def test_tool_registry_definitions():
     assert "submit_answer" in names
     assert "markitdown" in names
     assert "web_search" in names
+    assert "read_table" in names
 
 
 @pytest.mark.asyncio
