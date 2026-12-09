@@ -21,7 +21,7 @@ from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
 from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
-from agentic_rag.text_utils import MIN_WORD_LEN, STOPWORDS, content_words, word_tokens
+from agentic_rag.text_utils import MIN_WORD_LEN, STOPWORDS, cjk_chars, content_words, word_tokens
 from agentic_rag.tracing import get_tracer
 
 
@@ -139,6 +139,52 @@ class AgentGraph:
         reached" before ``remaining_steps`` is able to stop the loop.
         """
         return max(150, 10 + 4 * max_steps)
+
+    @staticmethod
+    def _is_new_task(question: str, task_question: str | None) -> bool:
+        """Heuristic: whether *question* is a new task rather than a follow-up."""
+        if not task_question or not question:
+            return False
+        q = question.strip()
+        t = task_question.strip()
+        if q == t:
+            return False
+        # 明確追問詞 → 不是新任務
+        try:
+            from agentic_rag.agent.rewrite import looks_like_followup
+
+            if looks_like_followup(q):
+                return False
+        except Exception:
+            pass
+
+        # 英文 content word 重疊
+        en_q = set(content_words(q))
+        en_t = set(content_words(t))
+        if en_q and en_t:
+            overlap = len(en_q & en_t) / max(len(en_q), 1)
+            if overlap < 0.2 and len(q) >= 8:
+                return True
+
+        # 中文 CJK 字元重疊
+        cjk_q = set(cjk_chars(q))
+        cjk_t = set(cjk_chars(t))
+        if cjk_q and cjk_t:
+            overlap = len(cjk_q & cjk_t) / max(len(cjk_q), 1)
+            if overlap < 0.3 and len(q) >= 6:
+                return True
+
+        # 新的專有名詞 → 新任務
+        try:
+            from agentic_rag.text_utils import proper_nouns
+
+            new_nouns = set(proper_nouns(q)) - set(proper_nouns(t))
+            if new_nouns and len(q) >= 8:
+                return True
+        except Exception:
+            pass
+
+        return False
 
     def _node(self, name: str, fn: Callable) -> Callable:
         """Wrap a node so a disabled one runs its documented bypass instead.
@@ -2454,6 +2500,11 @@ class AgentGraph:
                 msgs = snapshot.values["messages"]
                 history_text = self._format_history(msgs[-5:])
                 task_question = snapshot.values.get("task_question")
+
+            # 任務切換偵測：新問題與原任務重疊度低時，重置 task_question，
+            # 避免舊任務污染新問題的搜尋。
+            if task_question and self._is_new_task(question, task_question):
+                task_question = question
 
             # 追問錨定：短追問（如「應該找得到答案」）自動帶回原任務，
             # 避免 planner 對模糊輸入迷路。
