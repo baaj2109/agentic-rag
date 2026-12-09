@@ -2274,6 +2274,24 @@ class AgentGraph:
                 )
                 continue
 
+            # 表格/排名題：web_search snippet 不足以取得精確排名，強制使用本地檔案工具。
+            _q_lower = (state.question or "").lower()
+            _is_ranking = any(k in _q_lower for k in ("tallest", "ranking", "rank", "top 200", "top-200"))
+            if name == "web_search" and _is_ranking:
+                new_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": (
+                            "web_search is not sufficient for ranking/table questions. "
+                            "Use file_search to find the relevant table file, then read_table(path, keyword=...) "
+                            "to extract the exact rank. Do NOT rely on search snippets for numbers."
+                        ),
+                        "name": "web_search",
+                    }
+                )
+                continue
+
             # 硬性安全柵欄：切換路徑前必須有 ask_user 對該路徑明確同意
             if name == "set_base_path":
                 target = str(Path(arguments.get("path", "")).expanduser().resolve())
