@@ -64,7 +64,11 @@ agentic_rag/
     │   ├── graph.py       # LangGraph ReAct loop（agent ↔ tool）
     │   ├── graph_spec.py  # GraphSpec：節點／工具／步數上限的宣告式設定
     │   ├── rewrite.py     # 問題改寫 + 語意漂移驗證（確定性檢查／LLM 裁判）
-    │   └── tools.py       # 檢索、計算機、網頁搜尋、final_answer
+    │   ├── text_utils.py  # 共用分詞與停用詞
+    │   └── tools/         # 工具實作與 registry
+    ├── eval/
+    │   ├── frames_adapter.py
+    │   └── tsv_adapter.py # TSV 問答集評測
     ├── api.py             # FastAPI REST API
     ├── cli.py             # Typer 命令列介面
     └── ui.py              # Streamlit Web UI
@@ -93,6 +97,9 @@ uv run agentic-rag query "文件中有提到哪些核心概念？"
 
 # 互動對話模式
 uv run agentic-rag chat
+
+# 評測 TSV 問答集
+uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 10
 ```
 
 ### REST API
@@ -122,13 +129,17 @@ uv run streamlit run src/agentic_rag/ui.py
 ## 設定
 
 ```env
-# LLM Provider: openai | anthropic | ollama
-LLM_PROVIDER=openai
+# LLM Provider: openai | anthropic | ollama | opencode
+LLM_PROVIDER=opencode
 LLM_MODEL=gpt-4o
 OPENAI_API_KEY=sk-...
 
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=llama3
+
+OPENCODE_API_KEY=oc_sk_...
+OPENCODE_MODEL=big-pickle
+OPENCODE_BASE_URL=https://opencode.ai/zen/go/v1
 
 # Embedding（local 使用本機 sentence-transformers，不需 API key）
 EMBEDDING_PROVIDER=local
