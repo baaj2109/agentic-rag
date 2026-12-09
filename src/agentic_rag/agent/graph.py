@@ -407,6 +407,13 @@ class AgentGraph:
         return AgentGraph._checkpointer
 
     def _build_state_update(self, state: AgentState, updates: dict) -> dict:
+        """將節點回傳的 updates 合併成 LangGraph 可接受的 dict。
+
+        資料流：各節點（planner/agent/execute_tool/reflect）回傳部分欄位更新，
+        LangGraph 會將這些欄位 merge 回 AgentState。此方法負責：
+        1. 驗證更新欄位是否合法（避免 typo）。
+        2. 保留既有欄位（未更新的欄位維持原值）。
+        """
         unknown = set(updates) - {
             "messages",
             "answer",
@@ -2395,7 +2402,12 @@ class AgentGraph:
             # 表格/排名題：file_search 命中後自動補讀表格，確保 agent 拿到完整排名。
             _q_lower = (state.question or "").lower()
             _is_ranking = any(k in _q_lower for k in ("tallest", "ranking", "rank", "top 200", "top-200"))
-            if _is_ranking and name == "file_search" and not output.startswith("Error") and not output.startswith("[Partial"):
+            if (
+                _is_ranking
+                and name == "file_search"
+                and not output.startswith("Error")
+                and not output.startswith("[Partial")
+            ):
                 # 嘗試從輸出中取第一個檔案名
                 _first_file = None
                 for m in re.finditer(r"([A-Za-z0-9 ._-]+\.(?:html|htm|txt|md))", output):
@@ -2404,9 +2416,7 @@ class AgentGraph:
                 if _first_file:
                     try:
                         _table_out = await self.tools.execute(
-                            "read_table",
-                            {"path": _first_file, "keyword": ""},
-                            file_search_path=file_search_path,
+                            "read_table", {"path": _first_file, "keyword": ""}, file_search_path=file_search_path
                         )
                         _table_text = tool_text(_table_out)
                         if _table_text and not _table_text.startswith("Error"):
@@ -2511,6 +2521,14 @@ class AgentGraph:
             AgentState: The final state of the agent after completion or exhaustion.
         """
         self._system_prompt_suffix = system_prompt_suffix
+
+        # === 資料流總覽 (query) ===
+        # 1. 載入/恢復 checkpoint state (messages, task_question, file_search_path)
+        # 2. rewrite 問題 (含追問錨定/任務切換偵測)
+        # 3. planner 產生計畫 + discover 候選檔案
+        # 4. agent ⇄ execute_tool 迴圈 (ReAct)
+        # 5. reflect 驗證 → finished 或注入 feedback 重試
+        # 6. 後處理：提取 answer、二次驗證、回傳 AgentState
 
         # 多跳題動態步數預算：含多條件或較長問題時提高步數上限，避免中途耗盡。
         if max_steps < 50 and (" and " in (question or "").lower() or len(question or "") > 120):
