@@ -2389,6 +2389,28 @@ class AgentGraph:
             # 工具可能回傳 ToolResponse 或 str；此後所有處理都假設是字串
             output = tool_text(output)
 
+            # 表格/排名題：file_search 命中後自動補讀表格，確保 agent 拿到完整排名。
+            _q_lower = (state.question or "").lower()
+            _is_ranking = any(k in _q_lower for k in ("tallest", "ranking", "rank", "top 200", "top-200"))
+            if _is_ranking and name == "file_search" and not output.startswith("Error") and not output.startswith("[Partial"):
+                # 嘗試從輸出中取第一個檔案名
+                _first_file = None
+                for m in re.finditer(r"([A-Za-z0-9 ._-]+\.(?:html|htm|txt|md))", output):
+                    _first_file = m.group(1).strip()
+                    break
+                if _first_file:
+                    try:
+                        _table_out = await self.tools.execute(
+                            "read_table",
+                            {"path": _first_file, "keyword": ""},
+                            file_search_path=file_search_path,
+                        )
+                        _table_text = tool_text(_table_out)
+                        if _table_text and not _table_text.startswith("Error"):
+                            output = output + "\n\n[Auto-extracted table]\n" + _table_text[:4000]
+                    except Exception:
+                        pass
+
             # 結束 Langfuse span
             if tool_span:
                 tool_span.end(output={"result_preview": output[:300]})
