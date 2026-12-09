@@ -66,6 +66,10 @@ skip-magic-trailing-comma = true
 python_version = "3.10"
 ignore_missing_imports = true
 
+[tool.pytest.ini_options]
+markers = ["integration: requires a live LLM endpoint and network"]
+addopts = "-m 'not integration'"
+
 [tool.bandit]
 skips = ["B101", "B110", "B112", "B404", "B603"]
 exclude_dirs = [".venv", "tests"]

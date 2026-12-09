@@ -15,6 +15,9 @@ test:
 test-fast:
 	uv run pytest tests/ -x --tb=short -q
 
+test-integration:
+	uv run pytest tests/ -m integration -v --tb=short
+
 clear-db:
 	rm -rf chroma_db/
 

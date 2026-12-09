@@ -1,4 +1,6 @@
 import pytest
+
+pytestmark = pytest.mark.integration
 from pathlib import Path
 import tempfile
 from agentic_rag.agent.graph import AgentGraph
