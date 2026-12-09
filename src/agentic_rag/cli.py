@@ -427,5 +427,22 @@ def eval_frames(
     asyncio.run(_run())
 
 
+@app.command()
+def eval_tsv(
+    file: str = typer.Argument(..., help="Path to TSV file (Prompt/Answer/wiki_links)"),
+    limit: int = typer.Option(0, "--limit", "-n", help="Limit number of queries to run"),
+    max_steps: int = typer.Option(30, "--max-steps", help="Max agent iterations per query"),
+    output: str | None = typer.Option(None, "--output", "-o", help="Output JSON report path"),
+):
+    """Run agent evaluation on a TSV question list."""
+
+    async def _run():
+        from agentic_rag.eval.tsv_adapter import run_tsv_eval
+
+        await run_tsv_eval(file, limit=limit, max_steps=max_steps, output=output, verbose=True)
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     app()
