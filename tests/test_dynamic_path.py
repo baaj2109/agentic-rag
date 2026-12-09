@@ -1,9 +1,10 @@
+import tempfile
+from pathlib import Path
+
 import pytest
+from agentic_rag.agent.graph import AgentGraph
 
 pytestmark = pytest.mark.integration
-from pathlib import Path
-import tempfile
-from agentic_rag.agent.graph import AgentGraph
 
 
 @pytest.mark.asyncio

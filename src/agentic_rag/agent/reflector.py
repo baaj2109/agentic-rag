@@ -1,10 +1,48 @@
 from __future__ import annotations
 
+import json
 import re
 
 from agentic_rag.agent.prompts import REFLECT_PROMPT
-from agentic_rag.models.schemas import AgentState
 from agentic_rag.config import settings
+from agentic_rag.models.schemas import AgentState
+
+
+def _parse_reflect_json(content: str) -> dict | None:
+    """Try to extract a JSON object from LLM reflect output.
+
+    Tries (in order):
+      1. JSON code fence (`````json...`````) — fastest path.
+      2. Brace-counting extraction of any ``{...}`` block from the string.
+    Returns parsed dict or *None*.
+    """
+    m = re.search(r"```(?:json)?\s*\n(.*?)\n```", content, re.DOTALL)
+    if m:
+        try:
+            parsed = json.loads(m.group(1).strip())
+            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    for i, c in enumerate(content):
+        if c == "{":
+            depth = 0
+            for j in range(i, len(content)):
+                if content[j] == "{":
+                    depth += 1
+                elif content[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        candidate = content[i : j + 1]
+                        try:
+                            parsed = json.loads(candidate)
+                            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
+                                return parsed
+                        except json.JSONDecodeError:
+                            pass
+                        break
+    return None
 
 
 class ReflectorMixin:

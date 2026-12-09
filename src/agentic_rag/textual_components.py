@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import io
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.screen import Screen
+from textual.timer import Timer
 from textual.widget import Static
-from textual.widgets import Button, Input, RichLog
+from rich.text import Text
+from textual.widgets import Button, Header, Input, RichLog, TextArea
 
 
 class DebugStream(io.StringIO):

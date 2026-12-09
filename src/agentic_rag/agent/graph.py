@@ -14,6 +14,9 @@ from pydantic import BaseModel, Field
 
 from agentic_rag.agent.prompts import SYSTEM_PROMPT, PROMPT_COMPACTION
 from agentic_rag.agent.graph_spec import NODE_BYPASS, GraphSpec, apply_tool_policy, resolve_spec
+from agentic_rag.agent.executor import ExecutorMixin
+from agentic_rag.agent.planner import PlannerMixin
+from agentic_rag.agent.reflector import ReflectorMixin
 from agentic_rag.agent.rewrite import looks_like_followup, rewrite_question
 from agentic_rag.agent.tools import ToolRegistry, DecomposeOutput
 from agentic_rag.config import settings
@@ -32,48 +35,7 @@ class CombinedAnswer(BaseModel):
     )
 
 
-def _parse_reflect_json(content: str) -> dict | None:
-    """Try to extract a JSON object from LLM reflect output.
-
-    Tries (in order):
-      1. JSON code fence (`````json...`````) — fastest path.
-      2. Brace-counting extraction of any ``{...}`` block from the string.
-    Returns parsed dict or *None*.
-    """
-    m = re.search(r"```(?:json)?\s*\n(.*?)\n```", content, re.DOTALL)
-    if m:
-        try:
-            parsed = json.loads(m.group(1).strip())
-            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-
-    for i, c in enumerate(content):
-        if c == "{":
-            depth = 0
-            for j in range(i, len(content)):
-                if content[j] == "{":
-                    depth += 1
-                elif content[j] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        candidate = content[i : j + 1]
-                        try:
-                            parsed = json.loads(candidate)
-                            if all(k in parsed for k in ("correctness", "completeness", "verdict")):
-                                return parsed
-                        except json.JSONDecodeError:
-                            pass
-                        break
-    return None
-
-
-from agentic_rag.agent.executor import ExecutorMixin
-from agentic_rag.agent.planner import PlannerMixin
-
 logger = logging.getLogger(__name__)
-from agentic_rag.agent.reflector import ReflectorMixin
 
 
 class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
