@@ -291,4 +291,3 @@ class PlannerMixin:
                 if text:
                     sub_questions.append(text)
         return sub_questions if sub_questions else None
-

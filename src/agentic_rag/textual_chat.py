@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import traceback
 from contextlib import redirect_stdout
 from typing import Any
@@ -13,19 +12,12 @@ from agentic_rag.textual_components import DebugStream, HistoryInput, MessagePop
 from textual.app import App, ComposeResult
 from textual.events import Click
 from textual.message import Message
-from textual.screen import Screen
 from textual.timer import Timer
-from textual.widgets import Button, Header, Input, RichLog, Static, TextArea
+from textual.widgets import Header, Input, RichLog, Static
 
 from agentic_rag.agent.graph import AgentGraph
 from agentic_rag.config import settings
 from agentic_rag.storage.vector_store import VectorStore
-
-
-
-
-
-
 
 
 class ChatLog(RichLog):
@@ -54,8 +46,6 @@ class DebugLog(RichLog):
             event.stop()
         else:
             await super()._on_click(event)
-
-
 
 
 class TUI(App):

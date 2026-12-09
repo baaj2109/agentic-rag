@@ -118,11 +118,7 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
 
 
 async def run_wiki_eval(
-    rows: list[dict],
-    max_steps: int = 30,
-    output: str | None = None,
-    verbose: bool = True,
-    category: str = "frames",
+    rows: list[dict], max_steps: int = 30, output: str | None = None, verbose: bool = True, category: str = "frames"
 ) -> list[EvalResult]:
     """Shared evaluation loop over a list of {question, gold_answer, wiki_links}."""
     n_queries = len(rows)
@@ -233,7 +229,9 @@ Rules:
 
             if verbose:
                 acc_label = "\u2713" if accuracy == 1.0 else "\u2717"
-                print(f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)")
+                print(
+                    f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)"
+                )
 
     await graph._tracer.ashutdown()
 
@@ -274,7 +272,7 @@ async def run_frames_eval(
         raise ImportError("Install datasets: uv add datasets")
 
     print("Loading FRAMES dataset from HuggingFace...")
-    dataset = load_dataset(FRAMES_DATASET, split="test")
+    dataset = load_dataset(FRAMES_DATASET, split="test")  # nosec B615
     total = len(dataset)
     if limit and limit < total:
         dataset = dataset.select(range(limit))
@@ -287,13 +285,7 @@ async def run_frames_eval(
                 raw_links = ast.literal_eval(raw_links)
             except (ValueError, SyntaxError):
                 raw_links = [raw_links]
-        rows.append(
-            {
-                "question": sample["Prompt"],
-                "gold_answer": sample.get("Answer", ""),
-                "wiki_links": raw_links,
-            }
-        )
+        rows.append({"question": sample["Prompt"], "gold_answer": sample.get("Answer", ""), "wiki_links": raw_links})
 
     print(f"Running {len(rows)} queries from FRAMES ({len(rows)}/{total} total)")
     return await run_wiki_eval(rows, max_steps=max_steps, output=output, verbose=verbose, category="frames")

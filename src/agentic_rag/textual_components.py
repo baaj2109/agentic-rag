@@ -5,7 +5,7 @@ from textual.app import ComposeResult
 from textual.screen import Screen
 from textual.widget import Static
 from textual.widgets import Button, Input, RichLog
-from rich.panel import Panel
+
 
 class DebugStream(io.StringIO):
     """Captures print() output and forwards it to a RichLog widget."""
@@ -31,6 +31,7 @@ class DebugStream(io.StringIO):
                     self._log.write(Text(line, style="dim cyan"))
             self._buf = ""
         super().write(s)
+
 
 class HistoryInput(Input):
     """Input widget with up/down arrow history recall."""
@@ -69,6 +70,7 @@ class HistoryInput(Input):
         else:
             self.value = ""
         self.cursor_position = len(self.value)
+
 
 class Spinner:
     """A Braille spinner animation that updates a ``Static`` widget."""
@@ -111,6 +113,7 @@ class Spinner:
         char = self._CHARS[self._idx % len(self._CHARS)]
         self._widget.update(f"[bold italic green]  {char}  Agent processing...[/bold italic green]")
 
+
 class MessagePopup(Screen):
     """Modal screen showing conversation text in a selectable ``TextArea``."""
 
@@ -141,4 +144,3 @@ class MessagePopup(Screen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss()
-

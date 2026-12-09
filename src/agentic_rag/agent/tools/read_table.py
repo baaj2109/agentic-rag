@@ -13,12 +13,7 @@ from agentic_rag.agent.tools.read_file import read_file
 from agentic_rag.config import settings
 
 
-async def read_table(
-    path: str,
-    keyword: str = "",
-    max_rows: int = 20,
-    base_path: str | None = None,
-) -> str:
+async def read_table(path: str, keyword: str = "", max_rows: int = 20, base_path: str | None = None) -> str:
     """Read an HTML file and extract table rows matching *keyword*.
 
     Args:

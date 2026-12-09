@@ -41,11 +41,7 @@ def load_tsv(path: str | Path) -> list[dict]:
 
 
 async def run_tsv_eval(
-    path: str | Path,
-    limit: int = 0,
-    max_steps: int = 30,
-    output: str | None = None,
-    verbose: bool = True,
+    path: str | Path, limit: int = 0, max_steps: int = 30, output: str | None = None, verbose: bool = True
 ) -> list:
     rows = load_tsv(path)
     total = len(rows)

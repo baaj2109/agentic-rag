@@ -5,7 +5,6 @@ import re
 from pathlib import Path
 
 from agentic_rag.agent.tools.response import tool_text
-from agentic_rag.config import settings
 from agentic_rag.models.schemas import AgentState
 
 
@@ -435,4 +434,3 @@ class ExecutorMixin:
                 "blocked_base_path": blocked_base_path,
             },
         )
-

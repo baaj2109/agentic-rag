@@ -385,4 +385,3 @@ class ReflectorMixin:
             "remaining_steps": state.remaining_steps - 1,
             "file_search_path": state.file_search_path,
         }
-
