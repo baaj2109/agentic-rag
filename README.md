@@ -1,5 +1,7 @@
 # Agentic RAG
 
+[English](README.en.md) | 中文
+
 多供應商、多介面的 Agentic RAG 服務，使用 LLM-driven ReAct loop 實現真正的自主代理。
 
 ## 架構
