@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from functools import cache
 from typing import Any, TypeVar
 
@@ -17,6 +18,7 @@ T = TypeVar("T", bound=BaseModel)
 
 class ToolCall(BaseModel):
     """A single tool/function call from the LLM."""
+
     id: str = ""
     name: str = ""
     arguments: dict | str = ""
@@ -74,10 +76,7 @@ class GenerateOutput(dict):
         OpenAI-compatible APIs require tool calls to be nested under
         ``function`` and their arguments to be a JSON string.
         """
-        message: dict[str, Any] = {
-            "role": "assistant",
-            "content": self._text or None,
-        }
+        message: dict[str, Any] = {"role": "assistant", "content": self._text or None}
         if self._tool_calls:
             message["tool_calls"] = [
                 {
@@ -107,6 +106,7 @@ def _debug_log(msg: str):
         return
     print(f"[DEBUG] {msg}")
 
+
 class LLMClient:
     """Unified LLM client that abstracts OpenAI, Anthropic, and Ollama providers.
 
@@ -120,6 +120,8 @@ class LLMClient:
             self.model = settings.ollama_model
         elif self.provider == "gemini":
             self.model = settings.gemini_model
+        elif self.provider == "opencode":
+            self.model = settings.opencode_model or settings.llm_model
         else:
             self.model = settings.llm_model
         self._client = self._build_client()
@@ -138,6 +140,7 @@ class LLMClient:
             return OpenAI(api_key=key)
         if self.provider == "anthropic":
             from anthropic import AsyncAnthropic
+
             key = settings.anthropic_api_key
             _debug_log(f"Anthropic API key: ...{key[-4:]}" if key else "Anthropic API key: (not set)")
             return AsyncAnthropic(api_key=key)
@@ -157,6 +160,16 @@ class LLMClient:
             key = settings.nvidia_api_key
             _debug_log(f"NVidia API key: ...{key[-4:]}" if key else "NVidia API key: (not set)")
             return OpenAI(api_key=key, base_url="https://integrate.api.nvidia.com/v1")
+        if self.provider == "opencode":
+            key = settings.opencode_api_key
+            _debug_log(f"OpenCode API key: ...{key[-4:]}" if key else "OpenCode API key: (not set)")
+            # Go 端點需要穩定的 session id；Zen 端點帶上也無害。
+            self._session_id = str(uuid.uuid4())
+            return OpenAI(
+                api_key=key,
+                base_url=settings.opencode_base_url,
+                default_headers={"x-opencode-session": self._session_id},
+            )
 
         raise ValueError(f"Unsupported LLM provider: {self.provider}")
 
@@ -180,23 +193,21 @@ class LLMClient:
         Returns:
             GenerateOutput with text, tool_calls, and usage.
         """
-        trace = self._tracer.start_trace(
-            "llm_call", input=messages, metadata={"provider": self.provider},
+        trace = self._tracer.start_trace("llm_call", input=messages, metadata={"provider": self.provider})
+        gen = (
+            trace.start_generation(
+                name="chat_completion",
+                model=self.model,
+                input={"messages": messages, "tools": tools},
+                metadata={"provider": self.provider},
+            )
+            if trace
+            else None
         )
-        gen = trace.start_generation(
-            name="chat_completion",
-            model=self.model,
-            input={"messages": messages, "tools": tools},
-            metadata={"provider": self.provider},
-        ) if trace else None
 
         try:
             kwargs = dict(
-                model=self.model,
-                messages=messages,
-                tools=tools,
-                temperature=temperature,
-                max_tokens=max_tokens,
+                model=self.model, messages=messages, tools=tools, temperature=temperature, max_tokens=max_tokens
             )
             if tool_choice is not None:
                 kwargs["tool_choice"] = tool_choice
@@ -214,17 +225,17 @@ class LLMClient:
                 msg = resp.choices[0].message
 
                 text = msg.content or ""
-                if not text and getattr(msg, "reasoning", None):
-                    text = msg.reasoning
+                if not text:
+                    for attr in ("reasoning", "reasoning_content"):
+                        val = getattr(msg, attr, None)
+                        if val:
+                            text = val
+                            break
 
                 tool_calls = []
                 if msg.tool_calls:
                     tool_calls = [
-                        ToolCall(
-                            id=tc.id,
-                            name=tc.function.name,
-                            arguments=tc.function.arguments,
-                        )
+                        ToolCall(id=tc.id, name=tc.function.name, arguments=tc.function.arguments)
                         for tc in msg.tool_calls
                     ]
 
@@ -253,11 +264,7 @@ class LLMClient:
         return out
 
     async def generate_structured(
-        self,
-        messages: list[dict],
-        schema: type[T],
-        temperature: float = 0.0,
-        max_tokens: int = 256,
+        self, messages: list[dict], schema: type[T], temperature: float = 0.0, max_tokens: int = 256
     ) -> T | None:
         """Generate structured output using provider-native mechanisms.
 
@@ -273,19 +280,13 @@ class LLMClient:
         Returns:
             Parsed Pydantic model instance, or None on failure.
         """
-        trace = self._tracer.start_trace(
-            "llm_call_structured", input=messages, metadata={"provider": self.provider},
-        )
+        trace = self._tracer.start_trace("llm_call_structured", input=messages, metadata={"provider": self.provider})
 
         # Try responses.parse() for OpenAI
         if self.provider == "openai":
             try:
                 response = await self._client.responses.parse(
-                    model=self.model,
-                    input=messages,
-                    text_format=schema,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
+                    model=self.model, input=messages, text_format=schema, temperature=temperature, max_tokens=max_tokens
                 )
                 result = response.output_parsed
                 if trace:
@@ -340,9 +341,10 @@ class LLMClient:
             # Try to construct the model from the text content.
             if content:
                 import re
+
                 content_clean = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
                 # Try JSON extraction from content
-                json_match = re.search(r'\{[^{}]*\}', content_clean)
+                json_match = re.search(r"\{[^{}]*\}", content_clean)
                 if json_match:
                     try:
                         parsed = schema.model_validate_json(json_match.group(0))
@@ -402,14 +404,13 @@ class LLMClient:
                 data = json.loads(json_str)
                 tc = data["tool_call"]
 
-                tool_calls.append({
-                    "id": str(uuid.uuid4()),
-                    "type": "function",
-                    "function": {
-                        "name": tc["name"],
-                        "arguments": json.dumps(tc["arguments"])
+                tool_calls.append(
+                    {
+                        "id": str(uuid.uuid4()),
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])},
                     }
-                })
+                )
                 cleaned_content = content.replace(json_str, "").strip()
             except Exception as e:
                 _debug_log(f"Failed to parse tool call JSON: {e}")
@@ -459,7 +460,7 @@ class LLMClient:
                     if depth > 0:
                         depth -= 1
                         if depth == 0 and start is not None:
-                            out.append(s[start:i + 1])
+                            out.append(s[start : i + 1])
             return out
 
         candidates.extend(_balanced(content))
@@ -549,10 +550,7 @@ class LLMClient:
             system = messages.pop(0)["content"]
 
         create_kwargs: dict[str, Any] = dict(
-            model=kwargs["model"],
-            messages=messages,
-            max_tokens=kwargs["max_tokens"],
-            system=system or None,
+            model=kwargs["model"], messages=messages, max_tokens=kwargs["max_tokens"], system=system or None
         )
         if tools:
             create_kwargs["tools"] = tools
@@ -562,7 +560,7 @@ class LLMClient:
         usage = {
             "input": resp.usage.input_tokens,
             "output": resp.usage.output_tokens,
-            "total": resp.usage.output_tokens + resp.usage.input_tokens
+            "total": resp.usage.output_tokens + resp.usage.input_tokens,
         }
         return GenerateOutput(text=text, usage=usage), usage
 
@@ -584,13 +582,12 @@ class EmbeddingClient:
             OpenAI | AsyncAnthropic: Provider client
         """
         if self.provider in ("openai", "ollama"):
-            base = (
-                f"{settings.ollama_base_url}/v1"
-                if self.provider == "ollama"
-                else "https://api.openai.com/v1"
-            )
+            base = f"{settings.ollama_base_url}/v1" if self.provider == "ollama" else "https://api.openai.com/v1"
             key = settings.openai_api_key if self.provider == "openai" else "ollama"
             return OpenAI(base_url=base, api_key=key)
+        if self.provider in ["opencode"]:
+            key = settings.opencode_api_key
+            return OpenAI(base_url="https://opencode.ai/inference/go/openai/v1", api_key=key)
         if self.provider == "local":
             return None
         raise ValueError(f"Unsupported embedding provider: {self.provider}")
@@ -614,18 +611,16 @@ class EmbeddingClient:
             vectors = [d.embedding for d in resp.data]
 
         # 紀錄 Langfuse embedding generation
-        trace = self._tracer.start_trace(
-            "embedding", input=texts, metadata={"provider": self.provider},
-        )
+        trace = self._tracer.start_trace("embedding", input=texts, metadata={"provider": self.provider})
         if trace:
-            trace.generation(
+            gen = trace.start_generation(
                 name="text_embedding",
                 model=self.model,
                 input={"texts": texts},
-                output={"dimension": len(vectors[0]) if vectors else 0, "count": len(vectors)},
                 metadata={"latency_ms": int((time.time() - start) * 1000)},
             )
-            trace.end()
+            if gen:
+                gen.end(output={"dimension": len(vectors[0]) if vectors else 0, "count": len(vectors)})
 
         return vectors
 
