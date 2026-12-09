@@ -1,0 +1,12 @@
+# Local-only, no verification, no question rewriting.
+# Usage: agent_profile=frames_local agentic-rag chat   (or `agentic-rag graph -p frames_local`)
+name: frames_local
+
+disabled_tools:
+  - web_search
+  - ask_user
+
+rewrite_enabled: false
+
+max_steps: 30
+sub_agent_max_steps: 3

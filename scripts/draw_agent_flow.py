@@ -12,7 +12,6 @@ Outputs:
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 
 from langgraph.graph import END, StateGraph
@@ -55,16 +54,9 @@ def build_graph() -> StateGraph:
     workflow.add_edge("discover", "planner")
     workflow.add_edge("planner", "agent")
 
-    workflow.add_conditional_edges("agent", _route, {
-        "execute_tool": "execute_tool",
-        END: END,
-    })
+    workflow.add_conditional_edges("agent", _route, {"execute_tool": "execute_tool", END: END})
     workflow.add_edge("execute_tool", "reflect")
-    workflow.add_conditional_edges("reflect", _route_after_reflect, {
-        "agent": "agent",
-        "planner": "planner",
-        END: END,
-    })
+    workflow.add_conditional_edges("reflect", _route_after_reflect, {"agent": "agent", "planner": "planner", END: END})
 
     return workflow.compile()
 
@@ -74,9 +66,7 @@ def main() -> None:
     mermaid = graph.get_graph().draw_mermaid()
 
     (OUT / "agent_flow.mmd").write_text(mermaid)
-    (OUT / "agent_flow.md").write_text(
-        "# Agentic RAG — LangGraph Flow\n\n```mermaid\n" + mermaid + "\n```\n"
-    )
+    (OUT / "agent_flow.md").write_text("# Agentic RAG — LangGraph Flow\n\n```mermaid\n" + mermaid + "\n```\n")
     print("Wrote tmp/agent_flow.mmd and tmp/agent_flow.md")
     print("\n" + mermaid)
 
