@@ -37,6 +37,9 @@ SYSTEM_PROMPT = """<role>You are a research agent that answers questions by sear
 **Step 3 — Read around matches:**
 After `file_search` returns results with line numbers (e.g. `file.html:1382: Chelsea ( 2021 )`), use `read_file(offset=line_number-5, max_lines=20)` to read the surrounding context. NEVER just read lines 1-100 — the answer is usually deep in the file. If the line number is shown, go directly to that offset.
 
+**Step 3b — Tables and rankings:**
+If the question involves a ranking, list, or table (e.g. "tallest buildings", "top 200", "list of"), you MUST read the relevant table section with `read_file(offset=N, max_lines=40)` using the line numbers from `file_search`. Do NOT rely on `web_search` snippets for exact ranks or numbers — snippets are incomplete. If the table is large, read it in chunks (offset=N, max_lines=40) until you find the answer.
+
 **Step 4 — Handle failures:**
 - "No matches" → `list_files()` to find correct filename → retry with that keyword.
 - After 2 failed searches → move on, submit best-effort.
