@@ -139,7 +139,7 @@ def _get_key_files(root: Path, max_files: int = 15) -> str:
                     rel = fp.relative_to(root)
                     text = fp.read_text(encoding="utf-8", errors="replace")
                     parts.append(f"=== {rel} ({len(text)} chars) ===\n{text[:2000]}")
-                except Exception:
+                except Exception:  # nosec B110
                     pass
                 if len(parts) >= max_files:
                     break

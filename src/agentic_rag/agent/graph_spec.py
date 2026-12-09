@@ -30,13 +30,7 @@ from typing import Any, Iterable, Literal
 from pydantic import BaseModel, Field, field_validator
 
 # Every node registered by AgentGraph._build_graph(), in entry order.
-NODE_NAMES: tuple[str, ...] = (
-    "planner",
-    "auto_decompose",
-    "agent",
-    "execute_tool",
-    "reflect",
-)
+NODE_NAMES: tuple[str, ...] = ("planner", "auto_decompose", "agent", "execute_tool", "reflect")
 
 # Nodes that carry the ReAct loop itself. Removing them leaves the graph with no
 # way to make progress, so they may not be disabled.
@@ -44,11 +38,7 @@ REQUIRED_NODES: frozenset[str] = frozenset({"agent", "execute_tool"})
 
 # What a disabled node does instead of running. ``plan_reset`` nodes must also
 # clear the plan so the agent falls back to its own reasoning.
-NODE_BYPASS: dict[str, str] = {
-    "planner": "plan_reset",
-    "auto_decompose": "empty",
-    "reflect": "accept_answer",
-}
+NODE_BYPASS: dict[str, str] = {"planner": "plan_reset", "auto_decompose": "empty", "reflect": "accept_answer"}
 
 
 def _as_name_set(value: Any) -> set[str]:
@@ -113,15 +103,10 @@ class GraphSpec(BaseModel):
     def _check_nodes(cls, value: frozenset[str]) -> frozenset[str]:
         unknown = value - set(NODE_NAMES)
         if unknown:
-            raise ValueError(
-                f"unknown node(s) {sorted(unknown)}; valid nodes: {list(NODE_NAMES)}"
-            )
+            raise ValueError(f"unknown node(s) {sorted(unknown)}; valid nodes: {list(NODE_NAMES)}")
         required = value & REQUIRED_NODES
         if required:
-            raise ValueError(
-                f"cannot disable required node(s) {sorted(required)}; "
-                f"they carry the ReAct loop"
-            )
+            raise ValueError(f"cannot disable required node(s) {sorted(required)}; they carry the ReAct loop")
         return value
 
     # === Queries ===
@@ -201,9 +186,7 @@ class GraphSpec(BaseModel):
             spec = spec.merged(disabled_tools=env["agent_disabled_tools"])
         rewrite = env.get("agent_rewrite_enabled")
         if rewrite not in (None, ""):
-            spec = spec.merged(
-                rewrite_enabled=str(rewrite).strip().lower() not in {"0", "false", "no"}
-            )
+            spec = spec.merged(rewrite_enabled=str(rewrite).strip().lower() not in {"0", "false", "no"})
         verify = env.get("agent_rewrite_verify")
         if verify not in (None, ""):
             spec = spec.merged(rewrite_verify=str(verify).strip().lower())
@@ -314,9 +297,7 @@ def apply_tool_policy(prompt: str, disabled: set[str] | frozenset[str], enabled_
     kept = []
     for line in prompt.split("\n"):
         mentions_disabled = any(_refs(line, tool) for tool in disabled)
-        mentions_enabled = any(
-            _refs(line, tool) for tool in enabled_tools if tool not in disabled
-        )
+        mentions_enabled = any(_refs(line, tool) for tool in enabled_tools if tool not in disabled)
         if mentions_disabled and not mentions_enabled:
             continue
         kept.append(line)
@@ -325,9 +306,5 @@ def apply_tool_policy(prompt: str, disabled: set[str] | frozenset[str], enabled_
     m = re.search(r"<available_tools>(.*?)</available_tools>", prompt, re.DOTALL)
     if m:
         names = [n.strip() for n in m.group(1).split(",") if n.strip()]
-        prompt = (
-            prompt[: m.start(1)]
-            + ", ".join(n for n in names if n not in disabled)
-            + prompt[m.end(1):]
-        )
+        prompt = prompt[: m.start(1)] + ", ".join(n for n in names if n not in disabled) + prompt[m.end(1) :]
     return prompt

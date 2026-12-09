@@ -76,7 +76,7 @@ class Settings(BaseSettings):
     agent_rewrite_verify_retries: int = 1  # 帶原因重試幾次後才退回原問題
 
     # === API 伺服器 ===
-    api_host: str = "0.0.0.0"
+    api_host: str = "0.0.0.0"  # nosec B104
     api_port: int = 8000
 
     # === Temp Folder ===

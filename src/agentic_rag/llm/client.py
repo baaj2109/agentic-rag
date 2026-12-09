@@ -473,7 +473,7 @@ class LLMClient:
                 continue
             try:
                 data = json.loads(blob)
-            except Exception:
+            except Exception:  # nosec B112
                 continue
             if not isinstance(data, dict):
                 continue

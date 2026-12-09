@@ -13,12 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_rag.agent.rewrite import (
-    RewriteVerdict,
-    check_consistency,
-    looks_like_followup,
-    rewrite_question,
-)
+from agentic_rag.agent.rewrite import RewriteVerdict, check_consistency, looks_like_followup, rewrite_question
 from agentic_rag.llm.client import GenerateOutput
 
 
@@ -52,18 +47,13 @@ def _clean(text: str = "who is the maiden name of the first lady") -> str:
 
 
 def test_time_anchor_must_survive():
-    violations = check_consistency(
-        "as of August 1, 2024 who held the cup?", "who held the cup?"
-    )
+    violations = check_consistency("as of August 1, 2024 who held the cup?", "who held the cup?")
     assert any("2024" in v for v in violations)
     assert any("august" in v for v in violations)
 
 
 def test_time_anchor_kept_is_clean():
-    assert check_consistency(
-        "as of August 1, 2024 who held the cup?",
-        "As of August 1, 2024, who held the cup?",
-    ) == []
+    assert check_consistency("as of August 1, 2024 who held the cup?", "As of August 1, 2024, who held the cup?") == []
 
 
 def test_time_anchor_must_not_be_invented():
@@ -83,17 +73,18 @@ def test_invented_entity_rejected():
 
 def test_entity_from_history_is_allowed():
     """Resolving a pronoun with a name from the history is the whole point."""
-    assert check_consistency(
-        "Where is it implemented?",
-        "Where is the JWT auth implemented?",
-        history="User: How does auth work? Assistant: It uses JWT tokens.",
-    ) == []
+    assert (
+        check_consistency(
+            "Where is it implemented?",
+            "Where is the JWT auth implemented?",
+            history="User: How does auth work? Assistant: It uses JWT tokens.",
+        )
+        == []
+    )
 
 
 def test_sentence_initial_capital_is_not_an_entity():
-    assert check_consistency(
-        "who is the first lady", "What is the maiden name of the first lady"
-    ) == []
+    assert check_consistency("who is the first lady", "What is the maiden name of the first lady") == []
 
 
 # === C3 anchor coverage ===
@@ -101,16 +92,13 @@ def test_sentence_initial_capital_is_not_an_entity():
 
 def test_meaning_bearing_term_swapped():
     violations = check_consistency(
-        "who is the maiden name of the first lady",
-        "What is the first name of the first lady?",
+        "who is the maiden name of the first lady", "What is the first name of the first lady?"
     )
     assert any("maiden" in v for v in violations)
 
 
 def test_inflection_is_not_drift():
-    assert check_consistency(
-        "which clubs won the trophies", "which club won the trophy"
-    ) == []
+    assert check_consistency("which clubs won the trophies", "which club won the trophy") == []
 
 
 def test_full_paraphrase_is_flagged_for_the_judge():
@@ -121,8 +109,7 @@ def test_full_paraphrase_is_flagged_for_the_judge():
     loosening the check.
     """
     assert check_consistency(
-        "when did the club last win the trophy",
-        "what year did the team most recently win the championship",
+        "when did the club last win the trophy", "what year did the team most recently win the championship"
     )
 
 
@@ -151,13 +138,16 @@ def test_known_drift_pairs(original, rewritten, swapped):
 
 
 def test_history_term_may_replace_a_pronoun():
-    """"wife" -> "mother" is drift when the question said mother, but resolution
+    """ "wife" -> "mother" is drift when the question said mother, but resolution
     when the question only said wife and the history said mother."""
-    assert check_consistency(
-        "who is his wife",
-        "who is his mother",
-        history="User: the president's wife. Assistant: Her mother was Harriet Lane.",
-    ) == []
+    assert (
+        check_consistency(
+            "who is his wife",
+            "who is his mother",
+            history="User: the president's wife. Assistant: Her mother was Harriet Lane.",
+        )
+        == []
+    )
 
 
 # === C5 degenerate output ===
@@ -186,27 +176,26 @@ def test_identical_rewrite_is_clean():
 
 def test_research_question_must_not_become_a_path_request():
     violations = check_consistency(
-        "who is the first lady",
-        "please change directory to the frames folder",
-        current_path="/data/frames",
+        "who is the first lady", "please change directory to the frames folder", current_path="/data/frames"
     )
     assert any("path-switch" in v for v in violations)
 
 
 def test_path_question_may_stay_a_path_question():
-    assert check_consistency(
-        "list the files in the current path",
-        "change directory to the current path and list the files",
-        current_path="/data/frames",
-    ) == []
+    assert (
+        check_consistency(
+            "list the files in the current path",
+            "change directory to the current path and list the files",
+            current_path="/data/frames",
+        )
+        == []
+    )
 
 
 # === follow-up anchoring ===
 
 
-@pytest.mark.parametrize(
-    "text", ["答案是什麼", "為什麼", "繼續", "ok", "and?", "what is the answer", "why"]
-)
+@pytest.mark.parametrize("text", ["答案是什麼", "為什麼", "繼續", "ok", "and?", "what is the answer", "why"])
 def test_followup_detection(text):
     assert looks_like_followup(text)
 
@@ -218,17 +207,18 @@ def test_new_question_is_not_a_followup():
 def test_followup_must_carry_the_task_question():
     """Rule 5: "答案是什麼" must not become a brand-new research question."""
     drifted = check_consistency(
-        "答案是什麼",
-        "What is the capital of France?",
-        task_question="who is the maiden name of the first lady",
+        "答案是什麼", "What is the capital of France?", task_question="who is the maiden name of the first lady"
     )
     assert drifted
 
-    assert check_consistency(
-        "答案是什麼",
-        "Who is the maiden name of the first lady?",
-        task_question="who is the maiden name of the first lady",
-    ) == []
+    assert (
+        check_consistency(
+            "答案是什麼",
+            "Who is the maiden name of the first lady?",
+            task_question="who is the maiden name of the first lady",
+        )
+        == []
+    )
 
 
 # === the async flow ===
@@ -243,8 +233,7 @@ async def test_clean_rewrite_costs_one_call():
         events.append(msg)
 
     result = await rewrite_question(
-        "who is the maiden name of the first lady",
-        llm=llm, verify_mode="verify", verify_retries=1, on_verify=on_verify,
+        "who is the maiden name of the first lady", llm=llm, verify_mode="verify", verify_retries=1, on_verify=on_verify
     )
 
     assert result == _clean()
@@ -257,9 +246,7 @@ async def test_clean_rewrite_costs_one_call():
 async def test_drifted_rewrite_is_rejected_then_retried():
     llm = FakeLLM(["Chelsea won it in 2021", "a club from London won it"])
 
-    result = await rewrite_question(
-        "a club from London won it", llm=llm, verify_mode="heuristic", verify_retries=1
-    )
+    result = await rewrite_question("a club from London won it", llm=llm, verify_mode="heuristic", verify_retries=1)
 
     assert result == "a club from London won it"
     assert len(llm.prompts) == 2
@@ -277,8 +264,7 @@ async def test_falls_back_to_original_when_every_attempt_drifts():
         events.append(msg)
 
     result = await rewrite_question(
-        "a club from London won it",
-        llm=llm, verify_mode="heuristic", verify_retries=1, on_verify=on_verify,
+        "a club from London won it", llm=llm, verify_mode="heuristic", verify_retries=1, on_verify=on_verify
     )
 
     assert result == "a club from London won it"
@@ -308,9 +294,7 @@ async def test_judge_confirms_drift_then_retry():
         verdicts=[RewriteVerdict(same_intent=False, reason="invented Chelsea")],
     )
 
-    result = await rewrite_question(
-        "a club from London won it", llm=llm, verify_mode="verify", verify_retries=1
-    )
+    result = await rewrite_question("a club from London won it", llm=llm, verify_mode="verify", verify_retries=1)
 
     assert result == "a club from London won it"
     assert len(llm.prompts) == 2
@@ -325,9 +309,7 @@ async def test_judge_failure_falls_back_to_retry_not_crash():
 
     llm = BrokenJudge(["Chelsea won it in 2021", "a club from London won it"])
 
-    result = await rewrite_question(
-        "a club from London won it", llm=llm, verify_mode="verify", verify_retries=1
-    )
+    result = await rewrite_question("a club from London won it", llm=llm, verify_mode="verify", verify_retries=1)
 
     assert result == "a club from London won it"
 
@@ -336,9 +318,7 @@ async def test_judge_failure_falls_back_to_retry_not_crash():
 async def test_verify_off_skips_checks_entirely():
     llm = FakeLLM(["Chelsea won it in 2021"])
 
-    result = await rewrite_question(
-        "a club from London won it", llm=llm, verify_mode="off", verify_retries=1
-    )
+    result = await rewrite_question("a club from London won it", llm=llm, verify_mode="off", verify_retries=1)
 
     assert result == "Chelsea won it in 2021"
     assert len(llm.prompts) == 1
@@ -348,9 +328,7 @@ async def test_verify_off_skips_checks_entirely():
 async def test_zero_retries_falls_back_immediately():
     llm = FakeLLM(["Chelsea won it in 2021"])
 
-    result = await rewrite_question(
-        "a club from London won it", llm=llm, verify_mode="heuristic", verify_retries=0
-    )
+    result = await rewrite_question("a club from London won it", llm=llm, verify_mode="heuristic", verify_retries=0)
 
     assert result == "a club from London won it"
     assert len(llm.prompts) == 1
@@ -360,9 +338,7 @@ async def test_zero_retries_falls_back_immediately():
 async def test_empty_model_output_falls_back_to_the_question():
     llm = FakeLLM([""])
 
-    result = await rewrite_question(
-        "who is the first lady", llm=llm, verify_mode="verify", verify_retries=1
-    )
+    result = await rewrite_question("who is the first lady", llm=llm, verify_mode="verify", verify_retries=1)
 
     assert result == "who is the first lady"
     assert len(llm.prompts) == 1  # identical -> no violation, no retry
@@ -378,13 +354,10 @@ async def test_missing_settings_come_from_the_resolved_spec(monkeypatch):
     from agentic_rag.agent.rewrite import _resolve_verify_config
 
     monkeypatch.setattr(
-        graph_spec,
-        "resolve_spec",
-        lambda: graph_spec.GraphSpec(rewrite_verify="heuristic", rewrite_verify_retries=3),
+        graph_spec, "resolve_spec", lambda: graph_spec.GraphSpec(rewrite_verify="heuristic", rewrite_verify_retries=3)
     )
 
     assert _resolve_verify_config(None, None) == ("heuristic", 3)
     # explicit arguments still win over the spec
     assert _resolve_verify_config("off", 0) == ("off", 0)
     assert _resolve_verify_config("off", None) == ("off", 3)
-

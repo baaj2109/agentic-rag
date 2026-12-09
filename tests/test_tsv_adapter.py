@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 import tempfile
-from pathlib import Path
 
 from agentic_rag.eval.tsv_adapter import load_tsv
 
 
 def test_load_tsv_basic():
-    content = (
-        "Prompt\tAnswer\twiki_links\n"
-        'Q1\tA1\t["https://en.wikipedia.org/wiki/Foo"]\n'
-        'Q2\tA2\t\n'
-    )
+    content = 'Prompt\tAnswer\twiki_links\nQ1\tA1\t["https://en.wikipedia.org/wiki/Foo"]\nQ2\tA2\t\n'
     with tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False, encoding="utf-8") as f:
         f.write(content)
         path = f.name

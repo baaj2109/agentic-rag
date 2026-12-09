@@ -44,7 +44,7 @@ async def _download_article(client: httpx.AsyncClient, title: str) -> str:
             for tag in soup.select(".infobox, .navbox, .reflist, .references, .mw-empty-elt, .toc, .side-box"):
                 tag.decompose()
             return str(soup)
-    except Exception:
+    except Exception:  # nosec B110
         pass
     return ""
 
@@ -112,7 +112,7 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
         parsed = _extract_json(result.text)
         if parsed is not None and "correct" in parsed:
             return 1.0 if bool(parsed["correct"]) else 0.0
-    except Exception:
+    except Exception:  # nosec B110
         pass
     return 0.0
 
@@ -133,7 +133,7 @@ async def run_frames_eval(
         raise ImportError("Install datasets: uv add datasets")
 
     print("Loading FRAMES dataset from HuggingFace...")
-    dataset = load_dataset(FRAMES_DATASET, split="test")
+    dataset = load_dataset(FRAMES_DATASET, split="test")  # nosec B615
     total = len(dataset)
     if limit and limit < total:
         dataset = dataset.select(range(limit))

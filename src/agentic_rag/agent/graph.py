@@ -157,7 +157,7 @@ class AgentGraph:
             if looks_like_followup(q):
                 return False
         except Exception:
-            pass
+            return False
 
         # 英文 content word 重疊
         en_q = set(content_words(q))
@@ -183,11 +183,9 @@ class AgentGraph:
             if new_nouns and len(q) >= 8:
                 return True
         except Exception:
-            pass
+            return False
 
         return False
-
-
 
     # endregion
     # region Node Wrappers & Policy
@@ -244,8 +242,6 @@ class AgentGraph:
         if not state.allow_web_search:
             tools = [t for t in tools if t["function"]["name"] != "web_search"]
         return tools
-
-
 
     # endregion
     # region Graph Construction
@@ -544,9 +540,7 @@ class AgentGraph:
             print(f"  compacted: {len(to_compact)} msgs, kept: {len(recent)} recent")
             print(f"  summary: {summary[:200]}…")
 
-
         return compacted
-
 
     # endregion
     # region Agent ReAct Loop
@@ -637,8 +631,10 @@ class AgentGraph:
             )
 
         # 2. Compute hashes for prefix stability and plan deduplication
-        system_hash = hashlib.md5(system_content.encode()).hexdigest()
-        current_plan_hash = hashlib.md5(json.dumps(state.plan).encode()).hexdigest() if state.plan else ""
+        system_hash = hashlib.md5(system_content.encode(), usedforsecurity=False).hexdigest()
+        current_plan_hash = (
+            hashlib.md5(json.dumps(state.plan).encode(), usedforsecurity=False).hexdigest() if state.plan else ""
+        )
 
         # 3. Determine if prefix needs rebuild (system content changed or first call)
         prefix_changed = (
@@ -1092,7 +1088,6 @@ class AgentGraph:
 
         return steps
 
-
     # endregion
     # region Planning & Discovery
 
@@ -1542,7 +1537,6 @@ class AgentGraph:
         new_step_worked = False
 
         return new_plan_index, new_step_results, new_step_worked, nudge
-
 
     # endregion
     # region Reflection & Verification
@@ -2021,7 +2015,6 @@ class AgentGraph:
             show.append(f"  ... +{len(match_lines) - 5} more")
         return "\n".join(show)
 
-
     # endregion
     # region Tool Execution
 
@@ -2448,8 +2441,6 @@ class AgentGraph:
                 chunks.append(Chunk(content=block[:500], metadata={}))
         return chunks
 
-
-
     # endregion
     # region Query Entry
     async def query(
@@ -2717,6 +2708,5 @@ class AgentGraph:
         if re.search(r'<\|tool_call\||\{\s*"tool_call"', text):
             return ""
         return text
-
 
     # endregion

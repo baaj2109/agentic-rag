@@ -32,8 +32,10 @@ def test_required_nodes_cannot_be_disabled():
 
 
 def test_csv_and_list_forms_are_equivalent():
-    assert GraphSpec.from_dict({"disabled_nodes": "reflect,planner"}).disabled_nodes == \
-           GraphSpec.from_dict({"disabled_nodes": ["reflect", "planner"]}).disabled_nodes
+    assert (
+        GraphSpec.from_dict({"disabled_nodes": "reflect,planner"}).disabled_nodes
+        == GraphSpec.from_dict({"disabled_nodes": ["reflect", "planner"]}).disabled_nodes
+    )
 
 
 # === Layering ===
@@ -57,12 +59,14 @@ def test_merged_overrides_scalars():
 
 
 def test_from_env_reads_settings(tmp_path):
-    spec = GraphSpec.from_env({
-        "agent_disabled_nodes": "reflect",
-        "agent_disabled_tools": "ask_user, web_search",
-        "agent_rewrite_enabled": "false",
-        "agent_profile": "",
-    })
+    spec = GraphSpec.from_env(
+        {
+            "agent_disabled_nodes": "reflect",
+            "agent_disabled_tools": "ask_user, web_search",
+            "agent_rewrite_enabled": "false",
+            "agent_profile": "",
+        }
+    )
     assert spec.disabled_nodes == frozenset({"reflect"})
     assert spec.disabled_tools == frozenset({"ask_user", "web_search"})
     assert spec.rewrite_enabled is False
@@ -96,12 +100,14 @@ def test_from_env_profile_then_inline_settings(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "profiles").mkdir()
 
-    spec = GraphSpec.from_env({
-        "agent_profile": "myprof",
-        "agent_disabled_tools": "ask_user",
-        "agent_rewrite_enabled": "true",
-        "agent_disabled_nodes": "",
-    })
+    spec = GraphSpec.from_env(
+        {
+            "agent_profile": "myprof",
+            "agent_disabled_tools": "ask_user",
+            "agent_rewrite_enabled": "true",
+            "agent_disabled_nodes": "",
+        }
+    )
     assert spec.name == "myprof"
     assert spec.disabled_tools == frozenset({"web_search", "ask_user"})
 
@@ -167,10 +173,7 @@ def test_every_node_has_a_bypass_or_is_required():
 
 
 def test_route_after_planner_skips_decompose_when_disabled():
-    plan_state = AgentState(
-        question="q",
-        plan=["Sub-question 1: what year?", "Sub-question 2: who?"],
-    )
+    plan_state = AgentState(question="q", plan=["Sub-question 1: what year?", "Sub-question 2: who?"])
     enabled = AgentGraph(spec=GraphSpec())
     assert enabled._route_after_planner(plan_state) == "auto_decompose"
 
@@ -205,14 +208,13 @@ async def test_execute_tool_refuses_a_disabled_tool():
     graph = AgentGraph(spec=GraphSpec(disabled_tools=["ask_user"]))
     state = AgentState(
         question="q",
-        messages=[{
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [{
-                "id": "c1",
-                "function": {"name": "ask_user", "arguments": '{"question": "switch?"}'},
-            }],
-        }],
+        messages=[
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "function": {"name": "ask_user", "arguments": '{"question": "switch?"}'}}],
+            }
+        ],
     )
 
     update = await graph._execute_tool(state)

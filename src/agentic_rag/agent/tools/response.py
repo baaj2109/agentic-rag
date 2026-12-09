@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 class ToolStatus(Enum):
     """Tool execution status."""
+
     SUCCESS = "success"
     PARTIAL = "partial"  # truncated, fallback, or partially useful
     ERROR = "error"

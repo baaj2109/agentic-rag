@@ -10,25 +10,17 @@ from __future__ import annotations
 
 import ast
 import csv
-import asyncio
 import json
 import re
 import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import Iterable
-from urllib.parse import unquote
 
 import httpx
 
 from agentic_rag.agent.graph import AgentGraph
-from agentic_rag.eval.frames_adapter import (
-    CACHE_DIR,
-    _ensure_article,
-    _extract_wikipedia_title,
-    _frames_accuracy,
-)
+from agentic_rag.eval.frames_adapter import _ensure_article, _extract_wikipedia_title, _frames_accuracy
 from agentic_rag.eval.schemas import EvalResult, ToolCallRecord
 from agentic_rag.llm.client import LLMClient
 
@@ -69,11 +61,7 @@ def load_tsv(path: str | Path) -> list[dict]:
 
 
 async def run_tsv_eval(
-    path: str | Path,
-    limit: int = 0,
-    max_steps: int = 30,
-    output: str | None = None,
-    verbose: bool = True,
+    path: str | Path, limit: int = 0, max_steps: int = 30, output: str | None = None, verbose: bool = True
 ) -> list[EvalResult]:
     """Run agent evaluation on a TSV question list."""
     rows = load_tsv(path)
@@ -183,7 +171,9 @@ Rules:
 
             if verbose:
                 acc_label = "✓" if accuracy == 1.0 else "✗"
-                print(f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)")
+                print(
+                    f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)"
+                )
 
     await graph._tracer.ashutdown()
 

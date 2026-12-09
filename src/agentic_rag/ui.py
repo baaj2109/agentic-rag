@@ -63,7 +63,7 @@ with st.sidebar:
         import uuid
 
         for f in uploaded:
-            temp = Path(f"/tmp/{uuid.uuid4()}_{f.name}")
+            temp = Path(f"/tmp/{uuid.uuid4()}_{f.name}")  # nosec B108
             temp.write_bytes(f.read())
             with st.spinner(f"Indexing {f.name}..."):
                 docs = run_async(DocumentLoader.load(str(temp)))

@@ -76,12 +76,13 @@ async def test_premature_submit_loop_converges():
 
     for _turn in range(SPEC.max_premature_submits * 3):
         # The agent node emits a fresh submit_answer call each round.
-        state = AgentState(**{
-            **state.model_dump(),
-            "messages": list(state.messages) + [
-                {"role": "assistant", "content": "", "tool_calls": [_submit_tool_call()]}
-            ],
-        })
+        state = AgentState(
+            **{
+                **state.model_dump(),
+                "messages": list(state.messages)
+                + [{"role": "assistant", "content": "", "tool_calls": [_submit_tool_call()]}],
+            }
+        )
         update = await graph._execute_tool(state)
         steps_seen.append(update["remaining_steps"])
         # Fold the update back into the state the way LangGraph would.
@@ -149,10 +150,7 @@ class _ScriptedLLM:
 
 
 def _submit_answer_output() -> GenerateOutput:
-    return GenerateOutput(
-        text="",
-        tool_calls=[ToolCall(name="submit_answer", arguments='{"answer": "Jane"}')],
-    )
+    return GenerateOutput(text="", tool_calls=[ToolCall(name="submit_answer", arguments='{"answer": "Jane"}')])
 
 
 def _hermetic_graph(tmp_path, outputs) -> AgentGraph:
@@ -164,15 +162,15 @@ def _hermetic_graph(tmp_path, outputs) -> AgentGraph:
 
 @pytest.mark.asyncio
 async def test_query_terminates_with_a_plain_answer(tmp_path):
-    graph = _hermetic_graph(tmp_path, [
-        GenerateOutput(text="1. Read the file about the 15th first lady\n2. Submit the answer"),
-        GenerateOutput(text="Jane"),
-    ])
-
-    result = await graph.query(
-        "Who was the 15th first lady of the United States?",
-        file_search_path=str(tmp_path),
+    graph = _hermetic_graph(
+        tmp_path,
+        [
+            GenerateOutput(text="1. Read the file about the 15th first lady\n2. Submit the answer"),
+            GenerateOutput(text="Jane"),
+        ],
     )
+
+    result = await graph.query("Who was the 15th first lady of the United States?", file_search_path=str(tmp_path))
 
     assert result.finished is True
     assert "Jane" in result.answer
@@ -196,10 +194,7 @@ async def test_query_terminates_when_the_model_always_submits_early(tmp_path):
         ],
     )
 
-    result = await graph.query(
-        "Who was the 15th first lady of the United States?",
-        file_search_path=str(tmp_path),
-    )
+    result = await graph.query("Who was the 15th first lady of the United States?", file_search_path=str(tmp_path))
 
     assert result.finished is True
     assert "Jane" in result.answer
@@ -225,10 +220,7 @@ async def test_step_budget_alone_stops_the_loop(tmp_path):
     )
     graph.spec = graph.spec.merged(max_premature_submits=10**6)
 
-    result = await graph.query(
-        "Who was the 15th first lady of the United States?",
-        file_search_path=str(tmp_path),
-    )
+    result = await graph.query("Who was the 15th first lady of the United States?", file_search_path=str(tmp_path))
 
     # Exhausted the step budget instead of the graph budget.
     assert result.remaining_steps <= 0
