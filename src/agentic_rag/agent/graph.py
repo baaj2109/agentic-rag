@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from agentic_rag.agent.prompts import SYSTEM_PROMPT, REFLECT_PROMPT, PROMPT_COMPACTION, PLANNER_PROMPT
 from agentic_rag.agent.graph_spec import NODE_BYPASS, GraphSpec, apply_tool_policy, resolve_spec
-from agentic_rag.agent.rewrite import rewrite_question
+from agentic_rag.agent.rewrite import looks_like_followup, rewrite_question
 from agentic_rag.agent.tools import ToolRegistry, DecomposeOutput
 from agentic_rag.agent.tools.response import tool_text
 from agentic_rag.config import settings
@@ -1686,6 +1686,15 @@ class AgentGraph:
                         "file_search_path": state.file_search_path,
                     }
 
+        # 反思失敗達 2 次後接受 best-effort，避免無限重搜。
+        if state.reflect_failures >= 2:
+            return self._build_state_update(state, {
+                "answer": candidate_answer,
+                "finished": True,
+                "reflect_failures": state.reflect_failures,
+                "remaining_steps": state.remaining_steps,
+            })
+
         # 如果 agent 沒檢索過任何 chunks，且不是 decompose 路徑，
         # 表示答案純靠初始 context，沒有參考資料可驗證，直接接受
         _is_path_switch = (
@@ -2390,6 +2399,10 @@ class AgentGraph:
         """
         self._system_prompt_suffix = system_prompt_suffix
 
+        # 多跳題動態步數預算：含多條件或較長問題時提高步數上限，避免中途耗盡。
+        if max_steps < 50 and (" and " in (question or "").lower() or len(question or "") > 120):
+            max_steps = 50
+
         # 空泛追問防護：沒有具體內容詞的短訊息（如「應該找得到答案」）不進 agent loop，
         # 直接回覆請使用者補充，避免空轉。
         _stripped = (question or "").strip()
@@ -2442,6 +2455,11 @@ class AgentGraph:
                 msgs = snapshot.values["messages"]
                 history_text = self._format_history(msgs[-5:])
                 task_question = snapshot.values.get("task_question")
+
+            # 追問錨定：短追問（如「應該找得到答案」）自動帶回原任務，
+            # 避免 planner 對模糊輸入迷路。
+            if task_question and looks_like_followup(question) and task_question.strip() != question.strip():
+                question = f"{task_question}\nFollow-up: {question}"
 
             if self.spec.rewrite_enabled:
                 if self.on_status:
