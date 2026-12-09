@@ -90,6 +90,7 @@ class AgentGraph:
 
     _checkpointer = None
 
+    # region Initialization & Spec
     def __init__(
         self,
         on_ask_user: Callable[[str], Awaitable[str]] | None = None,
@@ -186,6 +187,9 @@ class AgentGraph:
 
         return False
 
+    # endregion
+
+    # region Node Wrappers & Policy
     def _node(self, name: str, fn: Callable) -> Callable:
         """Wrap a node so a disabled one runs its documented bypass instead.
 
@@ -239,7 +243,10 @@ class AgentGraph:
         if not state.allow_web_search:
             tools = [t for t in tools if t["function"]["name"] != "web_search"]
         return tools
+    # endregion
 
+
+    # region Graph Construction
     def _build_graph(self) -> StateGraph:
         """Construct the LangGraph state machine with agent → tool → reflect edges.
 
@@ -535,8 +542,11 @@ class AgentGraph:
             print(f"  compacted: {len(to_compact)} msgs, kept: {len(recent)} recent")
             print(f"  summary: {summary[:200]}…")
 
+    # endregion
+
         return compacted
 
+    # region Agent ReAct Loop
     async def _call_agent(self, state: AgentState) -> dict:
         """Agent node: decides the next action based on current state.
 
@@ -1076,8 +1086,11 @@ class AgentGraph:
                     seg = text[start:end].strip()
                     if seg:
                         steps.append(seg)
+    # endregion
+
 
         return steps
+    # region Planning & Discovery
 
     async def _plan(self, state: AgentState) -> dict:
         """Planner node: generate or regenerate a step-by-step plan.
@@ -1521,10 +1534,13 @@ class AgentGraph:
             new_step_results.append("")
         new_step_results[state.plan_index] = completed
         new_plan_index = min(state.plan_index + 1, len(state.plan))
+    # endregion
+
         new_step_worked = False
 
         return new_plan_index, new_step_results, new_step_worked, nudge
 
+    # region Reflection & Verification
     async def _reflect(self, state: AgentState) -> dict:
         self._debug_log("reflect", {"message": state.messages, "answer": state.answer, "finished": state.finished}, {})
 
@@ -1991,10 +2007,13 @@ class AgentGraph:
                 match_lines.append(line)
         if not match_lines:
             return ""
+    # endregion
+
         show = match_lines[:5]
         if len(match_lines) > 5:
             show.append(f"  ... +{len(match_lines) - 5} more")
         return "\n".join(show)
+    # region Tool Execution
 
     async def _execute_tool(self, state: AgentState) -> dict:
         """Execute all tool calls in the last message and collect results.
@@ -2412,12 +2431,15 @@ class AgentGraph:
         # 用 "---" 分隔線拆分每個 chunk 區塊（對應 ToolRegistry 的格式化輸出）
         for block in output.split("\n\n---\n\n"):
             block = block.strip()
+    # endregion
+
             # 跳過空白區塊和 "No relevant documents" 這類無效訊息
             if block and not block.startswith("No "):
                 # 這裡目前只重建內容，metadata 等後續需要時再擴充
                 chunks.append(Chunk(content=block[:500], metadata={}))
         return chunks
 
+    # region Query Entry
     async def query(
         self,
         question: str,
@@ -2683,3 +2705,4 @@ class AgentGraph:
         if re.search(r'<\|tool_call\||\{\s*"tool_call"', text):
             return ""
         return text
+    # endregion
