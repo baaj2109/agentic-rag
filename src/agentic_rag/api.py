@@ -19,6 +19,7 @@ from agentic_rag.storage.vector_store import VectorStore
 
 class QueryRequest(BaseModel):
     """POST /query request body."""
+
     question: str
     thread_id: str | None = None
     file_search_path: str | None = None
@@ -26,6 +27,7 @@ class QueryRequest(BaseModel):
 
 class QueryResponse(BaseModel):
     """POST /query response body."""
+
     answer: str
     steps: list[dict]
     sources: list[str]
@@ -34,6 +36,7 @@ class QueryResponse(BaseModel):
 
 class IndexRequest(BaseModel):
     """POST /index request body."""
+
     source: str
     chunk_size: int = 512
     chunk_overlap: int = 64
@@ -41,12 +44,14 @@ class IndexRequest(BaseModel):
 
 class IndexResponse(BaseModel):
     """POST /index response body."""
+
     chunks_count: int
     source: str
 
 
 class StatsResponse(BaseModel):
     """GET /stats response body."""
+
     total_chunks: int
     provider: str
     model: str
@@ -69,12 +74,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Agentic RAG API", version="0.1.0", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/health")
@@ -96,11 +96,7 @@ async def stats():
     """
     store: VectorStore = app.state.store
     total = store.count()
-    return StatsResponse(
-        total_chunks=total,
-        provider=settings.llm_provider,
-        model=settings.llm_model,
-    )
+    return StatsResponse(total_chunks=total, provider=settings.llm_provider, model=settings.llm_model)
 
 
 @app.post("/query", response_model=QueryResponse)
@@ -182,6 +178,7 @@ async def index_file(file: UploadFile, chunk_size: int = 512, chunk_overlap: int
     content = await file.read()
 
     import tempfile
+
     # 使用 NamedTemporaryFile 作為 context manager 確保自動刪除
     with tempfile.NamedTemporaryFile(suffix=f"_{filename}", delete=True) as temp:
         temp.write(content)
@@ -213,9 +210,4 @@ async def reset():
 
 def run():
     """Launch the uvicorn dev server."""
-    uvicorn.run(
-        "agentic_rag.api:app",
-        host=settings.api_host,
-        port=settings.api_port,
-        reload=True,
-    )
+    uvicorn.run("agentic_rag.api:app", host=settings.api_host, port=settings.api_port, reload=True)

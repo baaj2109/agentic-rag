@@ -16,6 +16,7 @@ class BenchmarkItem(BaseModel):
         expected_answer_contains: Keywords / concepts that must appear in a correct answer.
         notes: Optional context about the intent of this item.
     """
+
     question: str
     category: str = ""
     difficulty: str = "basic"
@@ -33,6 +34,7 @@ class ToolCallRecord(BaseModel):
         output: Raw text returned by the tool.
         error: Whether the tool returned an error message.
     """
+
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     output: str = ""
@@ -57,6 +59,7 @@ class EvalResult(BaseModel):
         expected_tools: Reference tool order from the benchmark item.
         expected_answer_contains: Reference keywords from the benchmark item.
     """
+
     question: str
     category: str
     answer: str
@@ -85,6 +88,7 @@ class EvalReport(BaseModel):
         avg_reflect_failures: Mean reflect rejections per query.
         results: Full list of per-query EvalResult objects.
     """
+
     total_queries: int = 0
     avg_correctness: float = 0.0
     avg_groundedness: float = 0.0

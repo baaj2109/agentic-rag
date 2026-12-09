@@ -9,10 +9,7 @@ import dspy
 from agentic_rag.config import settings
 
 
-def build_lm(
-    temperature: float = 0.3,
-    max_tokens: int = 4096,
-) -> dspy.LM:
+def build_lm(temperature: float = 0.3, max_tokens: int = 4096) -> dspy.LM:
     """Construct a DSPy LM wrapper from the current application settings.
 
     Args:
@@ -37,15 +34,13 @@ def build_lm(
     elif settings.llm_provider == "nvidia":
         model = settings.llm_model
         api_base = "https://integrate.api.nvidia.com/v1"
+    elif settings.llm_provider == "opencode":
+        model = settings.llm_model
+        api_base = "https://opencode.ai/inference/openai/v1"
     else:
         raise ValueError(f"Unsupported LLM provider for DSPy: {settings.llm_provider}")
 
-    return dspy.LM(
-        model=model,
-        api_base=api_base,
-        temperature=temperature,
-        max_tokens=max_tokens,
-    )
+    return dspy.LM(model=model, api_base=api_base, temperature=temperature, max_tokens=max_tokens)
 
 
 def build_reflect_lm() -> dspy.LM:
@@ -73,9 +68,7 @@ class DSPyAgentCaller:
         """
         self.lm = lm or build_lm()
 
-    async def call(
-        self, messages: list[dict], tools: list[dict[str, Any]]
-    ) -> dict:
+    async def call(self, messages: list[dict], tools: list[dict[str, Any]]) -> dict:
         """Invoke the DSPy LM and return a dict compatible with the LangGraph state.
 
         Returns ``{"role": "assistant", "content": ..., "tool_calls": [...]}``
@@ -91,9 +84,7 @@ class DSPyAgentCaller:
         # 將 messages + tools 轉成純文字 prompt，以便讓不支援 chat 格式的 DSPy LM 處理
         prompt = self._build_prompt(messages, tools)
         # 呼叫 DSPy LM 取得回應
-        response = self.lm(
-            prompt, temperature=self.lm.kwargs.get("temperature", 0.3)
-        )
+        response = self.lm(prompt, temperature=self.lm.kwargs.get("temperature", 0.3))
         # DSPy 回傳 list 時取第一個元素做為回應字串
         raw = response[0] if isinstance(response, list) else str(response)
 
@@ -105,9 +96,7 @@ class DSPyAgentCaller:
         # 如果解析不到任何工具呼叫，就當作一般 assistant 文字回應
         return {"role": "assistant", "content": raw}
 
-    def _build_prompt(
-        self, messages: list[dict], tools: list[dict[str, Any]]
-    ) -> str:
+    def _build_prompt(self, messages: list[dict], tools: list[dict[str, Any]]) -> str:
         """Build a flat text prompt from the OpenAI-format message and tool lists.
 
         Args:
@@ -125,9 +114,7 @@ class DSPyAgentCaller:
         ]
         tool_descriptions = "\n".join(tool_lines)
         # 產生工具呼叫格式範例，讓模型知道該怎麼寫出正確的 call
-        tool_examples = "\n".join(
-            self._tool_example(t) for t in tools if t.get("function", {})
-        )
+        tool_examples = "\n".join(self._tool_example(t) for t in tools if t.get("function", {}))
 
         system_msg = messages[0]["content"] if messages else ""
         user_msg = messages[-1]["content"] if messages else ""
@@ -152,9 +139,7 @@ class DSPyAgentCaller:
             if tc:
                 # 記錄過去的工具調用
                 for t in tc:
-                    history.append(
-                        f"[call] {t['function']['name']} args={t['function']['arguments']}"
-                    )
+                    history.append(f"[call] {t['function']['name']} args={t['function']['arguments']}")
             elif role == "tool":
                 # 記錄工具執行的結果（節錄前 300 字）
                 history.append(f"[result] {content[:300]}")
@@ -186,9 +171,7 @@ class DSPyAgentCaller:
         return f"  {name}: {args}"
 
     @staticmethod
-    def _try_parse_tool_call(
-        text: str, tools: list[dict[str, Any]]
-    ) -> dict | None:
+    def _try_parse_tool_call(text: str, tools: list[dict[str, Any]]) -> dict | None:
         """Try to extract a tool call from the LM's raw text output.
 
         Supports ``tool_name: key=value`` and JSON-argument formats.
@@ -216,11 +199,7 @@ class DSPyAgentCaller:
             first_key = next(iter(props)) if props else None
 
             # 用 regex 比對 "工具名稱: 參數" 或 "工具名稱(參數)" 這種自然語言格式
-            m = re.search(
-                rf"{re.escape(name)}\s*[:(=]\s*(.*?)$",
-                stripped,
-                re.IGNORECASE | re.MULTILINE,
-            )
+            m = re.search(rf"{re.escape(name)}\s*[:(=]\s*(.*?)$", stripped, re.IGNORECASE | re.MULTILINE)
             if not m:
                 continue
 
@@ -236,9 +215,7 @@ class DSPyAgentCaller:
 
             # 策略 2：如果 JSON 解析失敗，嘗試解析 "key=value" 格式
             if not parsed_args and first_key:
-                kv_m = re.match(
-                    r"(\w+)\s*=\s*(.+)", raw_args, re.DOTALL
-                )
+                kv_m = re.match(r"(\w+)\s*=\s*(.+)", raw_args, re.DOTALL)
                 if kv_m and kv_m.group(1) in props:
                     parsed_args[kv_m.group(1)] = kv_m.group(2).strip().strip("'\"")
 
@@ -255,10 +232,7 @@ class DSPyAgentCaller:
                         {
                             "id": f"call_{name}",
                             "type": "function",
-                            "function": {
-                                "name": name,
-                                "arguments": json.dumps(parsed_args),
-                            },
+                            "function": {"name": name, "arguments": json.dumps(parsed_args)},
                         }
                     ],
                 }
@@ -302,16 +276,13 @@ class DSPyReflector:
         Returns:
             tuple[bool, str]: (is_sufficient, feedback_or_empty_string).
         """
-        prompt = self.PROMPT.format(
-            question=question,
-            answer=answer,
-            chunks=chunks or "(none)",
-        )
+        prompt = self.PROMPT.format(question=question, answer=answer, chunks=chunks or "(none)")
 
         # 為了避免模型回傳空內容（在 local LLM 較常發生），設定最多重試 3 次
         for attempt in range(3):
             if attempt > 0:
                 import asyncio
+
                 await asyncio.sleep(0.1)
 
             response = self.lm(prompt, temperature=0.0)
@@ -329,7 +300,7 @@ class DSPyReflector:
             # 解析 INSUFFICIENT 原因，提取出具體的改進建議 (feedback)
             for prefix in ["INSUFFICIENT:", "INSUFFICIENT"]:
                 if content.startswith(prefix.upper()):
-                    feedback = content[len(prefix.upper()):].strip()
+                    feedback = content[len(prefix.upper()) :].strip()
                     if len(feedback) > 3:
                         return False, feedback
                     break
@@ -350,11 +321,7 @@ class DSPyCompilationPipeline:
         self.lm = lm or build_lm()
         dspy.configure(lm=self.lm)
 
-    def collect_training_data(
-        self,
-        log_file: str,
-        output_file: str,
-    ) -> list[dict]:
+    def collect_training_data(self, log_file: str, output_file: str) -> list[dict]:
         """Read a JSONL log file and write it to a training file.
 
         Args:
@@ -379,11 +346,7 @@ class DSPyCompilationPipeline:
         print(f"Collected {len(examples)} training examples → {output_file}")
         return examples
 
-    def compile_reflect(
-        self,
-        trainset: list[dict],
-        valset: list[dict] | None = None,
-    ) -> str:
+    def compile_reflect(self, trainset: list[dict], valset: list[dict] | None = None) -> str:
         """Compile an optimised few-shot version of DSPyReflector.
 
         Args:
@@ -402,18 +365,11 @@ class DSPyCompilationPipeline:
 
         optimizer = BootstrapFewShot(metric=metric, max_bootstrapped_demos=4, max_labeled_demos=8)
 
-        optimized = optimizer.compile(
-            reflect,
-            trainset=trainset,
-            valset=valset,
-        )
+        optimized = optimizer.compile(reflect, trainset=trainset, valset=valset)
 
         return optimized
 
-    def evaluate(
-        self,
-        testset: list[dict],
-    ) -> dict:
+    def evaluate(self, testset: list[dict]) -> dict:
         """Evaluate the reflect pipeline accuracy on a held-out test set.
 
         Args:

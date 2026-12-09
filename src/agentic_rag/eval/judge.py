@@ -55,18 +55,14 @@ def _extract_json(text: str) -> dict | None:
     end = text.rfind("}")
     if start >= 0 and end > start:
         try:
-            return json.loads(text[start:end + 1])
+            return json.loads(text[start : end + 1])
         except json.JSONDecodeError:
             pass
 
     return None
 
 
-async def judge_answer(
-    question: str,
-    answer: str,
-    expected_hints: list[str] | None = None,
-) -> tuple[float, float]:
+async def judge_answer(question: str, answer: str, expected_hints: list[str] | None = None) -> tuple[float, float]:
     """Call LLM to score answer correctness and groundedness.
 
     Args:
@@ -81,18 +77,11 @@ async def judge_answer(
     # 組裝評分 prompt，帶入問題、答案與預期關鍵詞
     hints = ", ".join(expected_hints) if expected_hints else "(none provided)"
     sys_prompt = JUDGE_SYSTEM_PROMPT
-    user_prompt = JUDGE_USER_PROMPT.format(
-        question=question,
-        answer=answer or "(empty)",
-        expected_hints=hints,
-    )
+    user_prompt = JUDGE_USER_PROMPT.format(question=question, answer=answer or "(empty)", expected_hints=hints)
 
     llm = LLMClient()
     result = await llm.generate(
-        [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
+        [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
         temperature=0.0,
         max_tokens=1024,
     )

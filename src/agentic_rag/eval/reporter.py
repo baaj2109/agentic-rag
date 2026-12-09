@@ -18,17 +18,19 @@ def build_table(results: list[EvalResult]) -> list[list[str]]:
     for r in results:
         # 收集本題中有錯誤的工具名稱
         failed = [tc.name for tc in r.tool_calls if tc.error]
-        rows.append([
-            r.question[:50],
-            f"{r.correctness_score:.1f}",
-            f"{r.groundedness_score:.1f}",
-            f"{r.tool_efficiency:.2f}",
-            f"{r.latency_ms / 1000:.1f}s",
-            str(r.total_iterations),
-            str(r.reflect_failures),
-            "✓" if r.finished else "✗",
-            ",".join(failed) if failed else "-",
-        ])
+        rows.append(
+            [
+                r.question[:50],
+                f"{r.correctness_score:.1f}",
+                f"{r.groundedness_score:.1f}",
+                f"{r.tool_efficiency:.2f}",
+                f"{r.latency_ms / 1000:.1f}s",
+                str(r.total_iterations),
+                str(r.reflect_failures),
+                "✓" if r.finished else "✗",
+                ",".join(failed) if failed else "-",
+            ]
+        )
     return rows
 
 
@@ -87,9 +89,6 @@ def export_report(results: list[EvalReport], output_path: str | Path):
         output_path: Destination path for the JSON report.
     """
     stats = compute_scores(results)
-    report = {
-        "stats": stats,
-        "results": [r.model_dump() for r in results],
-    }
+    report = {"stats": stats, "results": [r.model_dump() for r in results]}
     with open(output_path, "w") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)

@@ -31,13 +31,7 @@ def _extract_wikipedia_title(url: str) -> str:
 
 
 async def _download_article(client: httpx.AsyncClient, title: str) -> str:
-    params = {
-        "action": "parse",
-        "page": title,
-        "prop": "text",
-        "formatversion": 2,
-        "format": "json",
-    }
+    params = {"action": "parse", "page": title, "prop": "text", "formatversion": 2, "format": "json"}
     try:
         resp = await client.get(WIKI_API, params=params)
         resp.raise_for_status()
@@ -45,6 +39,7 @@ async def _download_article(client: httpx.AsyncClient, title: str) -> str:
         html = data.get("parse", {}).get("text", "")
         if html:
             from bs4 import BeautifulSoup
+
             soup = BeautifulSoup(html, "html.parser")
             for tag in soup.select(".infobox, .navbox, .reflist, .references, .mw-empty-elt, .toc, .side-box"):
                 tag.decompose()
@@ -104,9 +99,12 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
         result = await llm.generate(
             [
                 {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
-                {"role": "user", "content": JUDGE_USER_PROMPT.format(
-                    question=question, gold=gold_answer or "(empty)", answer=answer,
-                )},
+                {
+                    "role": "user",
+                    "content": JUDGE_USER_PROMPT.format(
+                        question=question, gold=gold_answer or "(empty)", answer=answer
+                    ),
+                },
             ],
             temperature=0.0,
             max_tokens=64,
@@ -120,10 +118,7 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
 
 
 async def run_frames_eval(
-    limit: int = 50,
-    max_steps: int = 30,
-    output: str | None = None,
-    verbose: bool = True,
+    limit: int = 50, max_steps: int = 30, output: str | None = None, verbose: bool = True
 ) -> list[EvalResult]:
     """Run agent evaluation on the FRAMES benchmark.
 
@@ -148,6 +143,7 @@ async def run_frames_eval(
     # Eval mode: auto-confirm any user prompts so batch runs don't hang
     async def _auto_confirm(question: str) -> str:
         return "yes"
+
     graph = AgentGraph(on_ask_user=_auto_confirm)
     judge_llm = LLMClient()
     results: list[EvalResult] = []
@@ -194,7 +190,10 @@ Rules:
 
 """
                 start = time.perf_counter()
-                async def noop(msg: str): pass
+
+                async def noop(msg: str):
+                    pass
+
                 graph.on_status = noop
                 state = await graph.query(
                     question=question,
@@ -216,35 +215,38 @@ Rules:
                 if msg.get("role") == "assistant" and msg.get("tool_calls"):
                     for tc in msg["tool_calls"]:
                         fn = tc.get("function", {})
-                        tool_calls.append(ToolCallRecord(
-                            name=fn.get("name", ""),
-                            arguments=json.loads(fn.get("arguments", "{}")),
-                        ))
+                        tool_calls.append(
+                            ToolCallRecord(name=fn.get("name", ""), arguments=json.loads(fn.get("arguments", "{}")))
+                        )
                 elif msg.get("role") == "tool":
                     if tool_calls:
                         tool_calls[-1].output = msg.get("content", "")
                         if msg.get("content", "").startswith("Error"):
                             tool_calls[-1].error = True
 
-            results.append(EvalResult(
-                question=question,
-                category="frames",
-                answer=state.answer or "",
-                finished=state.finished,
-                tool_calls=tool_calls,
-                reflect_failures=state.reflect_failures,
-                total_iterations=max(0, max_steps - state.remaining_steps),  # consumed steps
-                latency_ms=elapsed,
-                correctness_score=accuracy,
-                groundedness_score=0.0,
-                tool_efficiency=0.0,
-                expected_tools=[],
-                expected_answer_contains=[gold_answer],
-            ))
+            results.append(
+                EvalResult(
+                    question=question,
+                    category="frames",
+                    answer=state.answer or "",
+                    finished=state.finished,
+                    tool_calls=tool_calls,
+                    reflect_failures=state.reflect_failures,
+                    total_iterations=max(0, max_steps - state.remaining_steps),  # consumed steps
+                    latency_ms=elapsed,
+                    correctness_score=accuracy,
+                    groundedness_score=0.0,
+                    tool_efficiency=0.0,
+                    expected_tools=[],
+                    expected_answer_contains=[gold_answer],
+                )
+            )
 
             if verbose:
                 acc_label = "✓" if accuracy == 1.0 else "✗"
-                print(f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)")
+                print(
+                    f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)"
+                )
 
     await graph._tracer.ashutdown()
 
@@ -267,11 +269,11 @@ Rules:
 
     if output:
         Path(output).write_text(
-            json.dumps({
-                "accuracy": avg_acc,
-                "queries": n,
-                "results": [r.model_dump() for r in results],
-            }, indent=2, ensure_ascii=False),
+            json.dumps(
+                {"accuracy": avg_acc, "queries": n, "results": [r.model_dump() for r in results]},
+                indent=2,
+                ensure_ascii=False,
+            ),
             encoding="utf-8",
         )
         print(f"Report saved to {output}")

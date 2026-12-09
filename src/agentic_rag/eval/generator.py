@@ -78,15 +78,35 @@ def _get_key_files(root: Path, max_files: int = 15) -> str:
 
     # Phase 1: 根目錄常見的專案描述與設定檔案
     root_patterns = [
-        "README*", "readme*", "Readme*",
-        "pyproject.toml", "package.json", "Cargo.toml", "go.mod", "go.sum",
-        "Makefile", "makefile", "GNUmakefile",
-        "Dockerfile", "docker-compose*", "compose*",
-        "setup.py", "setup.cfg", "*.cfg", "*.ini",
-        ".env.example", ".env.sample",
-        "CMakeLists.txt", "Cargo.toml", "build.gradle*",
-        "package-lock.json", "yarn.lock", "uv.lock", "poetry.lock",
-        "Gemfile", "Podfile",
+        "README*",
+        "readme*",
+        "Readme*",
+        "pyproject.toml",
+        "package.json",
+        "Cargo.toml",
+        "go.mod",
+        "go.sum",
+        "Makefile",
+        "makefile",
+        "GNUmakefile",
+        "Dockerfile",
+        "docker-compose*",
+        "compose*",
+        "setup.py",
+        "setup.cfg",
+        "*.cfg",
+        "*.ini",
+        ".env.example",
+        ".env.sample",
+        "CMakeLists.txt",
+        "Cargo.toml",
+        "build.gradle*",
+        "package-lock.json",
+        "yarn.lock",
+        "uv.lock",
+        "poetry.lock",
+        "Gemfile",
+        "Podfile",
     ]
     seen: set[Path] = set()
     for pat in root_patterns:
@@ -163,11 +183,7 @@ def _get_directory_tree(root: Path, max_depth: int = 3) -> str:
     return "\n".join(_render(root, 0))
 
 
-async def generate_benchmark(
-    directory: str,
-    output_path: str,
-    per_category: int = 10,
-) -> list[dict]:
+async def generate_benchmark(directory: str, output_path: str, per_category: int = 10) -> list[dict]:
     """Generate QA pairs via LLM by scanning a project directory.
 
     Steps:
@@ -194,18 +210,10 @@ async def generate_benchmark(
     key_files = _get_key_files(root)
 
     # 組裝 prompt 並呼叫 LLM 生成
-    prompt = GENERATE_PROMPT.format(
-        tree=tree,
-        key_files=key_files,
-        per_category=per_category,
-    )
+    prompt = GENERATE_PROMPT.format(tree=tree, key_files=key_files, per_category=per_category)
 
     llm = LLMClient()
-    result = await llm.generate(
-        [{"role": "system", "content": prompt}],
-        temperature=0.7,
-        max_tokens=4096,
-    )
+    result = await llm.generate([{"role": "system", "content": prompt}], temperature=0.7, max_tokens=4096)
     content = result.text
 
     # 逐行解析 JSON，跳過空白行與程式碼圍欄標記
