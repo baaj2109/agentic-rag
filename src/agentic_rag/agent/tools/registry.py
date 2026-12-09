@@ -2,7 +2,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from agentic_rag.agent.tools import calculator, decompose, list_files, markitdown, read_file, web_search, tree, set_base_path, get_base_path, ask_user, add_to_queue
+from agentic_rag.agent.tools import (
+    calculator,
+    decompose,
+    list_files,
+    markitdown,
+    read_file,
+    web_search,
+    tree,
+    set_base_path,
+    get_base_path,
+    ask_user,
+    add_to_queue,
+)
 
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
@@ -31,7 +43,7 @@ class ToolRegistry:
             "retrieve": self.retrieve,
             "file_search": self.file_search,
             "calculator": self.calculator,
-            # "web_search": self.web_search,
+            "web_search": self.web_search,
             "list_files": self.list_files,
             "read_file": self.read_file,
             "tree": self.tree,
@@ -42,6 +54,10 @@ class ToolRegistry:
             "markitdown": self.markitdown,
             "decompose": self.decompose,
         }
+
+    def get_names(self) -> set[str]:
+        """Return the names of all registered tools."""
+        return {d["function"]["name"] for d in self.get_definitions()}
 
     def get_definitions(self) -> list[dict]:
         """Return the OpenAI function calling definitions for all registered tools.
@@ -57,9 +73,7 @@ class ToolRegistry:
                     "description": "Semantic search of indexed documents. For concepts, summaries, explanations. NOT for code/structure — use file_search.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "query": {"type": "string", "description": "Semantic search query"}
-                        },
+                        "properties": {"query": {"type": "string", "description": "Semantic search query"}},
                         "required": ["query"],
                     },
                 },
@@ -68,11 +82,14 @@ class ToolRegistry:
                 "type": "function",
                 "function": {
                     "name": "file_search",
-                    "description": "Regex search of file contents (ripgrep). Returns matching lines with line numbers + context. Use for factual lookups and code search. Search by SPECIFIC KEYWORD (e.g. 'Harriet Lane'), not long phrases. DO NOT use glob — it filters by extension and may return zero results.",
+                    "description": "Regex search of file contents (ripgrep). Returns matching lines with line numbers + context. Use for factual lookups and code search. Search by SPECIFIC KEYWORD (e.g. 'Harriet Lane'), not long phrases. DO NOT use glob — it filters by extension and may return zero results. After finding matches, use read_file(offset=N) to read context around the matching line.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "pattern": {"type": "string", "description": "Regex pattern (e.g. 'def get_', 'Harriet Lane')"},
+                            "pattern": {
+                                "type": "string",
+                                "description": "Regex pattern (e.g. 'def get_', 'Harriet Lane')",
+                            }
                         },
                         "required": ["pattern"],
                     },
@@ -85,9 +102,7 @@ class ToolRegistry:
                     "description": "Show directory structure as a tree. Use first when exploring a new codebase.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "directory": {"type": "string", "description": "Subdirectory (optional)"}
-                        },
+                        "properties": {"directory": {"type": "string", "description": "Subdirectory (optional)"}},
                     },
                 },
             },
@@ -98,9 +113,7 @@ class ToolRegistry:
                     "description": "Evaluate a math expression",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "expression": {"type": "string", "description": "Math expression, e.g. '2+2'"}
-                        },
+                        "properties": {"expression": {"type": "string", "description": "Math expression, e.g. '2+2'"}},
                         "required": ["expression"],
                     },
                 },
@@ -112,9 +125,7 @@ class ToolRegistry:
                     "description": "List files in a directory. Use before file_search when unsure of filenames.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "directory": {"type": "string", "description": "Subdirectory (optional)"}
-                        },
+                        "properties": {"directory": {"type": "string", "description": "Subdirectory (optional)"}},
                     },
                 },
             },
@@ -126,9 +137,24 @@ class ToolRegistry:
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "questions": {"type": "string", "description": "JSON array of sub-questions, e.g. [\"question1\", \"question2\"]"}
+                            "questions": {
+                                "type": "string",
+                                "description": 'JSON array of sub-questions, e.g. ["question1", "question2"]',
+                            }
                         },
                         "required": ["questions"],
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
+                    "name": "web_search",
+                    "description": "Search the web (DuckDuckGo) for facts not present in the local files. Use ONLY after ~2 failed local searches. Returns short snippets.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string", "description": "Search query"}},
+                        "required": ["query"],
                     },
                 },
             },
@@ -141,7 +167,11 @@ class ToolRegistry:
                         "type": "object",
                         "properties": {
                             "answer": {"type": "string", "description": "Final answer"},
-                            "sources": {"type": "array", "items": {"type": "string"}, "description": "Sources referenced"},
+                            "sources": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Sources referenced",
+                            },
                         },
                         "required": ["answer"],
                     },
@@ -154,9 +184,7 @@ class ToolRegistry:
                     "description": "Change base directory for file operations. Call ask_user first to confirm.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "path": {"type": "string", "description": "Absolute path to new directory"}
-                        },
+                        "properties": {"path": {"type": "string", "description": "Absolute path to new directory"}},
                         "required": ["path"],
                     },
                 },
@@ -193,9 +221,7 @@ class ToolRegistry:
                     "description": "Queue a task for sequential processing.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "task": {"type": "string", "description": "Task description"}
-                        },
+                        "properties": {"task": {"type": "string", "description": "Task description"}},
                         "required": ["task"],
                     },
                 },
@@ -223,9 +249,7 @@ class ToolRegistry:
                     "description": "Convert binary file (PDF/DOCX/etc) to Markdown. Only if read_file fails with decode error.",
                     "parameters": {
                         "type": "object",
-                        "properties": {
-                            "path": {"type": "string", "description": "File path"}
-                        },
+                        "properties": {"path": {"type": "string", "description": "File path"}},
                         "required": ["path"],
                     },
                 },
@@ -249,9 +273,14 @@ class ToolRegistry:
 
         if name in ("list_files", "read_file", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path
+        if name == "file_search" and "pattern" not in arguments and "query" in arguments:
+            arguments["pattern"] = arguments.pop("query")
         if name == "decompose":
             arguments["file_search_path"] = file_search_path
             arguments["on_status"] = self._on_status
+            arguments.setdefault("allow_web_search", False)
+            arguments.setdefault("max_steps", None)
+            arguments.setdefault("spec", None)
 
         try:
             return await fn(**arguments)
@@ -267,7 +296,7 @@ ToolRegistry.get_base_path = staticmethod(get_base_path.get_base_path)
 ToolRegistry.ask_user = staticmethod(ask_user.ask_user)
 ToolRegistry.add_to_queue = staticmethod(add_to_queue.add_to_queue)
 ToolRegistry.read_file = staticmethod(read_file.read_file)
-# ToolRegistry.web_search = staticmethod(web_search.web_search)
+ToolRegistry.web_search = staticmethod(web_search.web_search)
 ToolRegistry.retrieve = _retrieve.retrieve
 ToolRegistry.file_search = staticmethod(_file_search.file_search)
 ToolRegistry.markitdown = staticmethod(markitdown.markitdown)
