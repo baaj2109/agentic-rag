@@ -47,16 +47,16 @@
 
 ## 評測結果（TSV Benchmark）
 
-以 `~/Downloads/agent_question.tsv`（824 題）抽樣 10 題的結果：
+以 `~/Downloads/agent_question.tsv`（824 題）抽樣 62 題的結果：
 
 | 指標 | 數值 |
 |------|------|
 | 使用模型 | OpenCode Go `mimo-v2.6-flash` |
-| 平均準確率 | 60.0% |
-| 平均延遲 | 231.8 s |
-| 平均迭代數 | 4.3 |
+| 平均準確率 | 43.5% (27/62) |
+| 平均延遲 | ~200 s |
+| 平均迭代數 | ~10 |
 
-> 評測命令：`uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 10`
+> 評測命令：`uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 62`
 
 ## 互動式架構圖（Archify）
 

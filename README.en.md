@@ -47,16 +47,16 @@ User → [CLI / API / Web UI]
 
 ## Benchmark Results (TSV)
 
-Sample of 10 queries from `~/Downloads/agent_question.tsv` (824 total):
+Sample of 62 queries from `~/Downloads/agent_question.tsv` (824 total):
 
 | Metric | Value |
 |--------|-------|
 | Model | OpenCode Go `mimo-v2.6-flash` |
-| Avg accuracy | 60.0% |
-| Avg latency | 231.8 s |
-| Avg iterations | 4.3 |
+| Avg accuracy | 43.5% (27/62) |
+| Avg latency | ~200 s |
+| Avg iterations | ~10 |
 
-> Command: `uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 10`
+> Command: `uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 62`
 
 ## Project Structure
 
