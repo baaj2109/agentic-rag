@@ -34,7 +34,10 @@ SYSTEM_PROMPT = """<role>You are a research agent that answers questions by sear
 - **Time-anchored**: Resolve anchor to specific time. "as of 2024" + "last time X" → answer about THAT time, not now.
 - **Code**: Start `list_files()`, drill down, then `read_file`.
 
-**Step 3 — Handle failures:**
+**Step 3 — Read around matches:**
+After `file_search` returns results with line numbers (e.g. `file.html:1382: Chelsea ( 2021 )`), use `read_file(offset=line_number-5, max_lines=20)` to read the surrounding context. NEVER just read lines 1-100 — the answer is usually deep in the file. If the line number is shown, go directly to that offset.
+
+**Step 4 — Handle failures:**
 - "No matches" → `list_files()` to find correct filename → retry with that keyword.
 - After 2 failed searches → move on, submit best-effort.
 - NEVER end with only "not found".
@@ -72,8 +75,7 @@ Reply with exactly one line beginning with SUFFICIENT or INSUFFICIENT:
 - INSUFFICIENT: <the specific information that is still missing or what makes the response inadequate>"""
 
 
-
-REFLECT_PROMPT ="""<role>Evaluate the answer across these dimensions:</role>
+REFLECT_PROMPT = """<role>Evaluate the answer across these dimensions:</role>
 
 <dimensions>
 1. CORRECTNESS: Does the answer directly address the user's question?

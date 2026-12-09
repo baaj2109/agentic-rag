@@ -4,8 +4,10 @@ from pathlib import Path
 from rich import print
 from agentic_rag.config import settings
 
+
 def _get_directory_tree(base_path: Path, max_depth: int = 3) -> str:
     """一次產生限定深度的樹狀結構"""
+
     def _render(path: Path, current_depth: int) -> list[str]:
         if current_depth > max_depth:
             return ["  " * current_depth + "... (過深已隱藏)"]
@@ -15,7 +17,7 @@ def _get_directory_tree(base_path: Path, max_depth: int = 3) -> str:
             # We must use sorted() as in the original snippet, or keep it deterministic
             for item in sorted(path.iterdir()):
                 # 跳過隱藏檔案或常見忽略資料夾
-                if item.name.startswith('.') or item.name in ['__pycache__', 'node_modules', 'venv']:
+                if item.name.startswith(".") or item.name in ["__pycache__", "node_modules", "venv"]:
                     continue
 
                 indent = "  " * current_depth
@@ -29,6 +31,7 @@ def _get_directory_tree(base_path: Path, max_depth: int = 3) -> str:
         return lines
 
     return "\n".join(_render(base_path, 0))
+
 
 async def tree(directory: str = "", base_path: str | None = None) -> str:
     """Generate a visual tree representation of the directory structure.

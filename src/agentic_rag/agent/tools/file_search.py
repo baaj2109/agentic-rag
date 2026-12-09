@@ -28,7 +28,8 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
 
     # 去除 LLM 常見的多餘 regex escape
     import re as _re
-    pattern = _re.sub(r'\\([. ()\[\]{}*+?^$|;:!?\'"#/@&=<>~`_-])', r'\1', pattern)
+
+    pattern = _re.sub(r'\\([. ()\[\]{}*+?^$|;:!?\'"#/@&=<>~`_-])', r"\1", pattern)
 
     # Extract core keyword from verbose LLM queries (qwen3 embeds reasoning
     # in function call args, e.g. "London-based clubs UEFA Champions League
@@ -40,24 +41,76 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
             pattern = quoted[0]
         else:
             _STOP = {
-                'the', 'and', 'for', 'which', 'that', 'this', 'with', 'from',
-                'was', 'were', 'have', 'has', 'had', 'not', 'but', 'are',
-                'can', 'will', 'all', 'any', 'who', 'what', 'when', 'where',
-                'how', 'does', 'did', 'last', 'most', 'first', 'find',
-                'search', 'look', 'based', 'clubs', 'winners', 'winning',
-                'club', 'team', 'country', 'holder', 'holders', 'champion',
-                'champions', 'held', 'host', 'hosted', 'information',
-                'could', 'found', 'provided', 'files', 'using', 'about',
-                'question', 'user', 'asking', 'answer', 'specific',
-                'london', 'london-based', 'england',
+                "the",
+                "and",
+                "for",
+                "which",
+                "that",
+                "this",
+                "with",
+                "from",
+                "was",
+                "were",
+                "have",
+                "has",
+                "had",
+                "not",
+                "but",
+                "are",
+                "can",
+                "will",
+                "all",
+                "any",
+                "who",
+                "what",
+                "when",
+                "where",
+                "how",
+                "does",
+                "did",
+                "last",
+                "most",
+                "first",
+                "find",
+                "search",
+                "look",
+                "based",
+                "clubs",
+                "winners",
+                "winning",
+                "club",
+                "team",
+                "country",
+                "holder",
+                "holders",
+                "champion",
+                "champions",
+                "held",
+                "host",
+                "hosted",
+                "information",
+                "could",
+                "found",
+                "provided",
+                "files",
+                "using",
+                "about",
+                "question",
+                "user",
+                "asking",
+                "answer",
+                "specific",
+                "london",
+                "london-based",
+                "england",
             }
-            words = [w for w in _re.split(r'\W+', pattern)
-                     if len(w) > 2 and w.lower() not in _STOP
-                     and not w.isdigit()]  # exclude years/numbers
+            words = [
+                w for w in _re.split(r"\W+", pattern) if len(w) > 2 and w.lower() not in _STOP and not w.isdigit()
+            ]  # exclude years/numbers
             if words:
                 # Use OR syntax, max 2 keywords to keep pattern focused
                 # e.g. "FIFA World Cup" → "FIFA|World"
-                pattern = '|'.join(words[:2])
+                pattern = "|".join(words[:2])
 
     # 安全檢查
     if not str(search_path).startswith(str(root) + "/") and search_path != root:
@@ -70,29 +123,39 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
     if len(pattern) > 200:
         return ToolResponse.error("Search pattern too long (max 200 chars).", error_code="PATTERN_TOO_LONG")
 
-    if pattern.count('|') > 10:
+    if pattern.count("|") > 10:
         return ToolResponse.error("Too many alternations in regex pattern.", error_code="PATTERN_TOO_COMPLEX")
 
     depth = 0
     max_depth = 0
     for char in pattern:
-        if char == '(':
+        if char == "(":
             depth += 1
             max_depth = max(max_depth, depth)
-        elif char == ')':
+        elif char == ")":
             depth -= 1
     if max_depth > 5:
         return ToolResponse.error("Regex pattern too complex (nested depth > 5).", error_code="PATTERN_TOO_COMPLEX")
 
     def _rg_args(extra: list[str] | None = None) -> list[str]:
         cmd = [
-            "rg", "--color", "never", "--no-ignore", "--ignore-case",
-            "--max-columns", "8000",
-            "--glob", "!**/node_modules/**",
-            "--glob", "!**/__pycache__/**",
-            "--glob", "!**/web/dist/**",
-            "--glob", "!*.map",
-            "--glob", "!*.min.*",
+            "rg",
+            "--color",
+            "never",
+            "--no-ignore",
+            "--ignore-case",
+            "--max-columns",
+            "8000",
+            "--glob",
+            "!**/node_modules/**",
+            "--glob",
+            "!**/__pycache__/**",
+            "--glob",
+            "!**/web/dist/**",
+            "--glob",
+            "!*.map",
+            "--glob",
+            "!*.min.*",
         ]
         if extra:
             cmd.extend(extra)
@@ -102,16 +165,12 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
         return cmd
 
     try:
-        count_result = subprocess.run(
-            _rg_args(["--count-matches"]),
-            capture_output=True, text=True, timeout=30,
-        )
+        count_result = subprocess.run(_rg_args(["--count-matches"]), capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired:
         return ToolResponse.error("Search timed out after 30 seconds.", error_code="TIMEOUT")
     except FileNotFoundError:
         return ToolResponse.error(
-            "ripgrep (rg) is not installed. Install it with: brew install ripgrep",
-            error_code="NOT_INSTALLED",
+            "ripgrep (rg) is not installed. Install it with: brew install ripgrep", error_code="NOT_INSTALLED"
         )
 
     if count_result.returncode == 1 and not count_result.stdout:
@@ -132,9 +191,17 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
     file_counts.sort(key=lambda x: x[1], reverse=True)
 
     _TOPIC_NAMES = [
-        "champions league", "world cup", "election", "premier league",
-        "europa league", "nations league", "copa america", "euros",
-        "super bowl", "world series", "stanley cup",
+        "champions league",
+        "world cup",
+        "election",
+        "premier league",
+        "europa league",
+        "nations league",
+        "copa america",
+        "euros",
+        "super bowl",
+        "world series",
+        "stanley cup",
     ]
 
     def _filename_score(fname: str) -> float:
@@ -145,10 +212,7 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
         name_len = len(Path(fname).stem)
         return max(0, 5.0 - name_len / 20)
 
-    file_counts.sort(
-        key=lambda x: x[1] + _filename_score(x[0]),
-        reverse=True,
-    )
+    file_counts.sort(key=lambda x: x[1] + _filename_score(x[0]), reverse=True)
     search_path_s = str(search_path)
     summary_items: list[str] = []
     for f, c in file_counts:
@@ -158,12 +222,13 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
     if file_counts:
         best = file_counts[0][0]
         best_display = best.replace(search_path_s, "").lstrip("/") or Path(best).name
-        summary += f"\n→ Read \"{best_display}\" first (most matches)"
+        summary += (
+            f'\n→ Read "{best_display}" first (most matches). Use read_file(offset=N) to read around matching lines.'
+        )
 
     try:
         detail_result = subprocess.run(
-            _rg_args(["--line-number", "--context", "2"]),
-            capture_output=True, text=True, timeout=30,
+            _rg_args(["--line-number", "--context", "2"]), capture_output=True, text=True, timeout=30
         )
         output = detail_result.stdout
     except subprocess.TimeoutExpired:
@@ -174,10 +239,7 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
 
     COMPACT_LIMIT = 16_000
     if len(output) > COMPACT_LIMIT:
-        compact_result = subprocess.run(
-            _rg_args(["--line-number"]),
-            capture_output=True, text=True, timeout=30,
-        )
+        compact_result = subprocess.run(_rg_args(["--line-number"]), capture_output=True, text=True, timeout=30)
         compact = compact_result.stdout if compact_result.returncode == 0 else output[:COMPACT_LIMIT]
 
         lines = compact.strip().split("\n")
@@ -200,13 +262,14 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
             compact_output = compact_output[:COMPACT_LIMIT] + "\n\n... (results truncated)"
 
         import re as _re_html_compact
+
         def _strip_html_compact(line: str) -> str:
-            m = _re_html_compact.match(r'^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$', line)
+            m = _re_html_compact.match(r"^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$", line)
             if m:
                 indent, fname, lineno, content = m.groups()
-                if Path(fname).suffix.lower() in ('.html', '.htm'):
-                    content = _re_html_compact.sub(r'<[^>]+>', ' ', content)
-                    content = _re_html_compact.sub(r'\s+', ' ', content).strip()
+                if Path(fname).suffix.lower() in (".html", ".htm"):
+                    content = _re_html_compact.sub(r"<[^>]+>", " ", content)
+                    content = _re_html_compact.sub(r"\s+", " ", content).strip()
                     return f"{indent}{fname}:{lineno}:{content}"
             return line
 
@@ -216,13 +279,14 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
     shortened = "\n".join(_shorten_line(line) for line in output.split("\n"))
 
     import re as _re_html
+
     def _strip_html_from_line(line: str) -> str:
-        m = _re_html.match(r'^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$', line)
+        m = _re_html.match(r"^(\s*)([^:]+)[:\-](\d+)[:\-](.*)$", line)
         if m:
             indent, fname, lineno, content = m.groups()
-            if Path(fname).suffix.lower() in ('.html', '.htm'):
-                content = _re_html.sub(r'<[^>]+>', ' ', content)
-                content = _re_html.sub(r'\s+', ' ', content).strip()
+            if Path(fname).suffix.lower() in (".html", ".htm"):
+                content = _re_html.sub(r"<[^>]+>", " ", content)
+                content = _re_html.sub(r"\s+", " ", content).strip()
                 return f"{indent}{fname}:{lineno}:{content}"
         return line
 

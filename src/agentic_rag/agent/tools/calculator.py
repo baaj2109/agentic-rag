@@ -58,17 +58,24 @@ async def calculator(expression: str) -> str:
     safe_expr = expression.replace("^", "**")
 
     allowed_funcs = {
-        "abs": abs, "round": round, "min": min, "max": max, "sum": sum,
-        "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
-        "log": math.log, "log10": math.log10, "exp": math.exp,
+        "abs": abs,
+        "round": round,
+        "min": min,
+        "max": max,
+        "sum": sum,
+        "sqrt": math.sqrt,
+        "sin": math.sin,
+        "cos": math.cos,
+        "tan": math.tan,
+        "log": math.log,
+        "log10": math.log10,
+        "exp": math.exp,
     }
-    allowed_names = {
-        "pi": math.pi, "e": math.e,
-    }
+    allowed_names = {"pi": math.pi, "e": math.e}
 
     try:
         # 1. 解析為 AST
-        tree = ast.parse(safe_expr, mode='eval')
+        tree = ast.parse(safe_expr, mode="eval")
 
         # 2. 驗證 AST 安全性
         _verify_expression(tree, allowed_funcs, allowed_names)

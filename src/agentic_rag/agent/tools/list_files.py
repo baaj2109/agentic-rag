@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 
 from agentic_rag.config import settings
-from rich import print
+
 
 async def list_files(directory: str = "", base_path: str | None = None) -> str:
     """List files and directories in the project. Defaults to project root.
@@ -18,9 +18,6 @@ async def list_files(directory: str = "", base_path: str | None = None) -> str:
     """
     root = Path(base_path or settings.file_search_path).expanduser().resolve()
     path = (root / directory if directory else root).expanduser().resolve()
-    # print(f"[bold green] [list files] setting file search path[/bold green] [gray]{settings.file_search_path}[/gray]")
-    # print(f"[bold green] [list files] base path[/bold green] [gray]{base_path}[/gray]")
-    print(f"[bold green] [list files] search path[/bold green] [gray]{path}[/gray]")
     if not str(path).startswith(str(root) + "/") and path != root:
         return f"Error: Directory '{directory}' is outside the current base search path ({root}). If you want to access this directory, please call `set_base_path(path='{path}')` first."
     if not path.exists() or not path.is_dir():
