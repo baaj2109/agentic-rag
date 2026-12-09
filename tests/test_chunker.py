@@ -47,10 +47,7 @@ def test_chunk_whitespace_only():
 
 
 def test_chunk_multiple_documents():
-    docs = [
-        Document(content="Short doc", source="a.txt"),
-        Document(content="Another short", source="b.txt"),
-    ]
+    docs = [Document(content="Short doc", source="a.txt"), Document(content="Another short", source="b.txt")]
     chunker = TextChunker(chunk_size=512, overlap=64)
     chunks = chunker.chunk_documents(docs)
     assert len(chunks) == 2

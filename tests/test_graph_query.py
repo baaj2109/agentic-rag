@@ -3,6 +3,7 @@ import pytest
 from agentic_rag.agent.graph import AgentGraph
 from agentic_rag.models.schemas import AgentState
 
+
 @pytest.mark.asyncio
 async def test_query_handles_dict_return():
     graph = AgentGraph()
@@ -13,7 +14,7 @@ async def test_query_handles_dict_return():
         "retrieved_chunks": [],
         "answer": "",
         "finished": False,
-        "remaining_steps": 10
+        "remaining_steps": 10,
     }
     graph._graph.ainvoke = AsyncMock(return_value=mock_state_dict)
 

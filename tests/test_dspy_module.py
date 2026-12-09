@@ -2,13 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_rag.dspy_module import (
-    DSPyAgentCaller,
-    DSPyReflector,
-    DSPyCompilationPipeline,
-    build_lm,
-    build_reflect_lm,
-)
+from agentic_rag.dspy_module import DSPyAgentCaller, DSPyReflector, DSPyCompilationPipeline, build_lm, build_reflect_lm
 
 
 class TestBuildLM:

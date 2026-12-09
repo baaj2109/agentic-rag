@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 from agentic_rag.agent.tools.tree import tree
 
+
 @pytest.mark.asyncio
 async def test_tree_tool_format():
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -15,6 +16,7 @@ async def test_tree_tool_format():
 
         # Set up settings for the test
         from agentic_rag.config import settings
+
         original_path = settings.file_search_path
         settings.file_search_path = str(root)
 

@@ -28,17 +28,16 @@ def test_route_execute_tool():
     graph = AgentGraph()
     state = AgentState(
         question="test",
-        messages=[{"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "retrieve", "arguments": "{}"}}]}],
+        messages=[
+            {"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "retrieve", "arguments": "{}"}}]}
+        ],
     )
     assert graph._route(state) == "execute_tool"
 
 
 def test_route_routes_content_to_reflect():
     graph = AgentGraph()
-    state = AgentState(
-        question="test",
-        messages=[{"role": "assistant", "content": "I think..."}],
-    )
+    state = AgentState(question="test", messages=[{"role": "assistant", "content": "I think..."}])
     assert graph._route(state) == "reflect"
 
 
@@ -53,7 +52,9 @@ def test_route_finished_takes_priority_over_tool_calls():
     state = AgentState(
         question="test",
         finished=True,
-        messages=[{"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "retrieve", "arguments": "{}"}}]}],
+        messages=[
+            {"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "retrieve", "arguments": "{}"}}]}
+        ],
     )
     assert graph._route(state) == "__end__"
 
@@ -63,7 +64,9 @@ def test_route_remaining_steps_zero_with_tool_calls():
     state = AgentState(
         question="test",
         remaining_steps=0,
-        messages=[{"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "retrieve", "arguments": "{}"}}]}],
+        messages=[
+            {"role": "assistant", "tool_calls": [{"id": "call_1", "function": {"name": "retrieve", "arguments": "{}"}}]}
+        ],
     )
     assert graph._route(state) == "__end__"
 
@@ -81,9 +84,7 @@ def _plan_state(plan, plan_index=0, step_results=None, current_step_worked=False
 def test_step_done_advances_when_step_worked():
     graph = AgentGraph()
     state = _plan_state(["search A", "search B"], plan_index=0, current_step_worked=True)
-    idx, results, worked, nudge = graph._advance_plan_on_step_done(
-        state, "Found A is 42 [STEP_DONE]", had_tool=False
-    )
+    idx, results, worked, nudge = graph._advance_plan_on_step_done(state, "Found A is 42 [STEP_DONE]", had_tool=False)
     assert idx == 1
     assert nudge is None
     assert worked is False
@@ -93,9 +94,7 @@ def test_step_done_advances_when_step_worked():
 def test_step_done_blocked_without_tool_action():
     graph = AgentGraph()
     state = _plan_state(["search A", "search B"], plan_index=0, current_step_worked=False)
-    idx, results, worked, nudge = graph._advance_plan_on_step_done(
-        state, "I guess A is 42 [STEP_DONE]", had_tool=False
-    )
+    idx, results, worked, nudge = graph._advance_plan_on_step_done(state, "I guess A is 42 [STEP_DONE]", had_tool=False)
     assert idx == 0
     assert worked is False
     assert nudge is not None
@@ -105,9 +104,7 @@ def test_step_done_blocked_without_tool_action():
 def test_step_done_uses_tool_call_this_turn():
     graph = AgentGraph()
     state = _plan_state(["search A"], plan_index=0, current_step_worked=False)
-    idx, results, worked, nudge = graph._advance_plan_on_step_done(
-        state, "got it [STEP_DONE]", had_tool=True
-    )
+    idx, results, worked, nudge = graph._advance_plan_on_step_done(state, "got it [STEP_DONE]", had_tool=True)
     assert idx == 1
     assert nudge is None
     assert results[0] == "got it"
@@ -133,6 +130,7 @@ def test_step_done_no_signal_unchanged():
 
 # --- KV Cache prefix stability tests ---
 
+
 def test_agent_state_has_plan_hash_fields():
     state = AgentState(question="test")
     assert state.last_plan_hash == ""
@@ -148,10 +146,7 @@ def test_agent_state_plan_hash_fields_custom():
 def test_build_state_update_accepts_plan_hash_fields():
     graph = AgentGraph()
     state = AgentState(question="test")
-    update = graph._build_state_update(state, {
-        "last_plan_hash": "hash1",
-        "last_system_content_hash": "hash2",
-    })
+    update = graph._build_state_update(state, {"last_plan_hash": "hash1", "last_system_content_hash": "hash2"})
     assert update["last_plan_hash"] == "hash1"
     assert update["last_system_content_hash"] == "hash2"
 
@@ -222,11 +217,12 @@ def test_compact_messages_includes_existing_summary_in_prompt():
     for i in range(25):
         messages.append({"role": "assistant", "content": f"step {i}"})
 
-    from unittest.mock import AsyncMock, MagicMock
+    from unittest.mock import MagicMock
 
     graph.llm = MagicMock()
 
     captured_prompt = None
+
     async def capture_generate(msgs, **kwargs):
         nonlocal captured_prompt
         captured_prompt = msgs[0]["content"]

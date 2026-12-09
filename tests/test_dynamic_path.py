@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 from agentic_rag.agent.graph import AgentGraph
 
+
 @pytest.mark.asyncio
 async def test_dynamic_search_path():
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -15,6 +16,7 @@ async def test_dynamic_search_path():
 
         # Check if the agent managed to read it
         assert "dynamic secret" in state.answer.lower()
+
 
 @pytest.mark.asyncio
 async def test_dynamic_search_path_isolation():
