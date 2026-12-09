@@ -1713,7 +1713,6 @@ class AgentGraph:
                     "remaining_steps": state.remaining_steps,
                 },
             )
-
         # 整理最近檢索到的知識庫片段作為反思的參考依據
         chunks_text = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(state.retrieved_chunks[-8:]))
 
