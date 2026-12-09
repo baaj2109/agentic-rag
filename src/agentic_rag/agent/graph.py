@@ -2275,9 +2275,12 @@ class AgentGraph:
                 continue
 
             # 表格/排名題：web_search snippet 不足以取得精確排名，強制使用本地檔案工具。
+            # 但若查詢明確在找 Dewey/分類號等非排名事實，仍允許 web_search。
             _q_lower = (state.question or "").lower()
             _is_ranking = any(k in _q_lower for k in ("tallest", "ranking", "rank", "top 200", "top-200"))
-            if name == "web_search" and _is_ranking:
+            _query_lower = str(arguments.get("query", "")).lower()
+            _allow_web_for_dewey = any(k in _query_lower for k in ("dewey", "classification", "823"))
+            if name == "web_search" and _is_ranking and not _allow_web_for_dewey:
                 new_messages.append(
                     {
                         "role": "tool",
