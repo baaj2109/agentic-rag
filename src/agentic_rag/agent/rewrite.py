@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import re
 from typing import Awaitable, Callable, Literal
 
@@ -17,6 +19,8 @@ from agentic_rag.text_utils import (
     proper_nouns,
     years_and_numbers,
 )
+
+logger = logging.getLogger(__name__)
 
 REWRITE_PROMPT = """You are a minimal query-rephrasing assistant.
 Your ONLY job is to rephrase the question to resolve pronouns/ambiguity and improve clarity. You must NOT change its meaning, add facts, or reinterpret it.
@@ -384,7 +388,7 @@ async def _judge_consistency(
         return verdict
     except Exception as exc:  # 裁判失敗不該讓整個查詢掛掉
         if settings.debug:
-            print(f"  rewrite.verify_judge_error = {exc}")
+            logger.debug("  rewrite.verify_judge_error = %s", exc)
         return None
 
 
@@ -435,13 +439,13 @@ async def rewrite_question(
         verify_mode, verify_retries = spec
 
     if settings.debug:
-        print("\n─── [rewrite] ───")
-        print(f"  in.question = {question[:200]}")
+        logger.debug("\n─── [rewrite] ───")
+        logger.debug("  in.question = %s", question[:200])
         if current_path:
-            print(f"  in.current_path = {current_path}")
+            logger.debug("  in.current_path = %s", current_path)
         if history:
-            print(f"  in.history_len = {len(history)}")
-        print(f"  in.verify_mode = {verify_mode} retries={verify_retries}")
+            logger.debug("  in.history_len = %d", len(history))
+        logger.debug("  in.verify_mode = %s retries=%s", verify_mode, verify_retries)
 
     def _common_fields() -> dict[str, str]:
         return {"question": question, "history": history or "(no history)", "current_path": current_path or "(none)"}
@@ -463,7 +467,7 @@ async def rewrite_question(
 
         if verify_mode == "off":
             if settings.debug:
-                print(f"  out.rewritten = {rewritten[:200]}")
+                logger.debug("  out.rewritten = %s", rewritten[:200])
             return rewritten
 
         violations = check_consistency(
@@ -472,7 +476,7 @@ async def rewrite_question(
         if not violations:
             if attempt == 0:
                 if settings.debug:
-                    print(f"  out.rewritten = {rewritten[:200]}")
+                    logger.debug("  out.rewritten = %s", rewritten[:200])
                 return rewritten
             if on_verify:
                 await on_verify(f"Rewrite passed after retry: {rewritten[:160]}")
@@ -503,7 +507,7 @@ async def rewrite_question(
         )
     if settings.debug:
         for v in last_violations:
-            print(f"  out.rejected = {v}")
+            logger.debug("  out.rejected = %s", v)
     return question
 
 

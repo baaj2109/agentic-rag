@@ -6,23 +6,21 @@ import hashlib
 import json
 import re
 from typing import Callable, Awaitable
-from pathlib import Path
 
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
 
 from pydantic import BaseModel, Field
 
-from agentic_rag.agent.prompts import SYSTEM_PROMPT, REFLECT_PROMPT, PROMPT_COMPACTION, PLANNER_PROMPT
+from agentic_rag.agent.prompts import SYSTEM_PROMPT, PROMPT_COMPACTION
 from agentic_rag.agent.graph_spec import NODE_BYPASS, GraphSpec, apply_tool_policy, resolve_spec
 from agentic_rag.agent.rewrite import looks_like_followup, rewrite_question
 from agentic_rag.agent.tools import ToolRegistry, DecomposeOutput
-from agentic_rag.agent.tools.response import tool_text
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
 from agentic_rag.models.schemas import AgentState
 from agentic_rag.storage.vector_store import VectorStore
-from agentic_rag.text_utils import MIN_WORD_LEN, STOPWORDS, cjk_chars, content_words, word_tokens
+from agentic_rag.text_utils import STOPWORDS, cjk_chars, content_words
 from agentic_rag.tracing import get_tracer
 
 
@@ -422,11 +420,11 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         compacted.extend(recent)  # Positions 3+: preserved recent + new
 
         if settings.debug:
-            print("\n─── [compaction] ───")
-            print(f"  before: {len(messages)} messages")
-            print(f"  after:  {len(compacted)} messages")
-            print(f"  compacted: {len(to_compact)} msgs, kept: {len(recent)} recent")
-            print(f"  summary: {summary[:200]}…")
+            logger.debug("\n─── [compaction] ───")
+            logger.debug("  before: %d messages", len(messages))
+            logger.debug("  after:  %d messages", len(compacted))
+            logger.debug("  compacted: %d msgs, kept: %d recent", len(to_compact), len(recent))
+            logger.debug("  summary: %s…", summary[:200])
 
         return compacted
 
@@ -1250,7 +1248,6 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
     # endregion
     # region Reflection & Verification
 
-
     @staticmethod
     def _last_tool_was(state: AgentState, name: str) -> bool:
         """Check whether the last message contains a ``tool_call`` with the given name.
@@ -1378,7 +1375,6 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         ):
             plan_done = True
         return plan_done, remaining, missing_steps
-
 
     def _chunks_from_output(self, output: str) -> list:
         """Parse the formatted retrieve output back into Chunk objects.
