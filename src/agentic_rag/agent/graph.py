@@ -2140,7 +2140,7 @@ class AgentGraph:
                             tc_args = {}
                     if tc_name == name and tuple(sorted((tc_args or {}).items())) == _call_sig[1]:
                         _repeat_count += 1
-            if _repeat_count >= 2:
+            if name != "submit_answer" and _repeat_count >= 2:
                 new_messages.append(
                     {
                         "role": "tool",
@@ -2478,7 +2478,11 @@ class AgentGraph:
         _stripped = (question or "").strip()
         _greetings = {"hi", "hello", "hey", "你好", "哈囉", "嗨", "哈嘍"}
         _is_vague = (
-            _stripped and _stripped.lower() not in _greetings and not content_words(_stripped) and len(_stripped) <= 40
+            _stripped
+            and _stripped.lower() not in _greetings
+            and not content_words(_stripped)
+            and not any(ch.isdigit() for ch in _stripped)
+            and len(_stripped) <= 40
         )
         if _is_vague:
             _hint = "請提供更具體的查詢（例如要查的實體、檔案或問題），我才能繼續搜尋。"
