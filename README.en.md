@@ -45,6 +45,19 @@ User → [CLI / API / Web UI]
 
 > For a more complete interactive architecture (GraphSpec, multi-hop decomposition, state machine, etc.) see [docs/archify/](docs/archify/).
 
+## Benchmark Results (TSV)
+
+Sample of 10 queries from `~/Downloads/agent_question.tsv` (824 total):
+
+| Metric | Value |
+|--------|-------|
+| Model | OpenCode Go `mimo-v2.6-flash` |
+| Avg accuracy | 60.0% |
+| Avg latency | 231.8 s |
+| Avg iterations | 4.3 |
+
+> Command: `uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 10`
+
 ## Project Structure
 
 ```

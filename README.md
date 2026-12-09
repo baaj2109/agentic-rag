@@ -45,6 +45,19 @@
 
 > 更完整的互動式架構圖（含 GraphSpec、多跳分解、狀態機等）請見 [docs/archify/](docs/archify/)。
 
+## 評測結果（TSV Benchmark）
+
+以 `~/Downloads/agent_question.tsv`（824 題）抽樣 10 題的結果：
+
+| 指標 | 數值 |
+|------|------|
+| 使用模型 | OpenCode Go `mimo-v2.6-flash` |
+| 平均準確率 | 60.0% |
+| 平均延遲 | 231.8 s |
+| 平均迭代數 | 4.3 |
+
+> 評測命令：`uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 10`
+
 ## 互動式架構圖（Archify）
 
 以 [Archify](https://github.com/) 產生的互動式圖集（支援 Light/Dark、縮放、搜尋、匯出），位於 `docs/archify/`：
