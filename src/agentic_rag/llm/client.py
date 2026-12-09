@@ -104,7 +104,9 @@ def _debug_log(msg: str):
     """
     if not settings.debug:
         return
-    print(f"[DEBUG] {msg}")
+    import logging
+
+    logging.getLogger(__name__).debug("[DEBUG] %s", msg)
 
 
 class LLMClient:
