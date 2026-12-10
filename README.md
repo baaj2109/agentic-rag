@@ -47,16 +47,16 @@
 
 ## 評測結果（TSV Benchmark）
 
-以 `~/Downloads/agent_question.tsv`（824 題）抽樣 62 題的結果：
+測試資料集：[google/frames-benchmark](https://huggingface.co/datasets/google/frames-benchmark)（824 題），匯出為 `~/Downloads/agent_question.tsv`，抽樣 50 題的結果：
 
 | 指標 | 數值 |
 |------|------|
 | 使用模型 | OpenCode Go `mimo-v2.6-flash` |
-| 平均準確率 | 43.5% (27/62) |
-| 平均延遲 | ~200 s |
-| 平均迭代數 | ~10 |
+| 平均準確率 | 62.0% |
+| 平均延遲 | 227.7 s |
+| 平均迭代數 | 8.0 |
 
-> 評測命令：`uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 62`
+> 評測命令：`uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 50`
 
 ## 互動式架構圖（Archify）
 
