@@ -436,6 +436,14 @@ def eval_tsv(
 ):
     """Run agent evaluation on a TSV question list."""
 
+    ## disable langfuse
+    import os
+
+    os.environ["LANGFUSE_ENABLED"] = "false"
+    from agentic_rag.config import settings
+
+    settings.langfuse_enabled = False
+
     async def _run():
         from agentic_rag.eval.tsv_adapter import run_tsv_eval
 
