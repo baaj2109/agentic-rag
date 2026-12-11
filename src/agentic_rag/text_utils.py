@@ -193,12 +193,19 @@ SENTENCE_LEADERS = {
 # 太短的 token 多半是雜訊（「is」「a」「的」之類已由 STOPWORDS 處理，這裡再擋一層殘留）
 MIN_WORD_LEN = 4
 
+# 拉丁字母詞彙（含撇號形式，如 don't）
 _WORD_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+# 年份：1xxx 或 20xx
 _YEAR_RE = re.compile(r"\b(?:1[0-9]{3}|20[0-9]{2})\b")
+# 獨立數字（可含千分位逗號與小數點）
 _NUMBER_RE = re.compile(r"\b\d[\d,.]*\b")
+# 單一 CJK 字元（中日韓）
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+# 連續 CJK 字元區塊
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+# 大寫開頭的專有名詞候選
 _PROPER_RE = re.compile(r"\b[A-Z][A-Za-z'](?:[A-Za-z'&-]*)")
+# 月份名稱與縮寫（不分大小寫）
 _MONTH_RE = re.compile(
     r"\b(january|february|march|april|may|june|july|august|september|october|november|december"
     r"|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b",
@@ -208,17 +215,21 @@ _MONTH_RE = re.compile(
 
 def normalize(text: str) -> str:
     """Lowercase + collapse whitespace, for containment checks."""
+    # 轉小寫後將所有空白序列壓縮為單一空格並去除前後空白，方便做包含性檢查
     return re.sub(r"\s+", " ", (text or "").lower()).strip()
 
 
 def word_tokens(text: str) -> list[str]:
     """All Latin-script word tokens, lowercased, possessives stripped."""
+    # 以正規表示式找出所有拉丁字母詞彙（含撇號形式如 don't）
     raw = _WORD_RE.findall(text or "")
+    # 移除所有格後綴（'s / '）並轉小寫，統一詞形
     return [w.removesuffix("'s").removesuffix("'").lower() for w in raw]
 
 
 def content_words(text: str, min_len: int = MIN_WORD_LEN) -> list[str]:
     """Latin-script tokens that carry meaning: no stopwords, no tiny tokens."""
+    # 過濾掉停用詞（STOPWORDS）與過短的 token，只保留有意義的內容詞
     return [w for w in word_tokens(text) if w not in STOPWORDS and len(w) >= min_len]
 
 
@@ -232,20 +243,25 @@ def cjk_ngrams(text: str) -> list[str]:
     Only the longest contiguous CJK run is considered, so a mixed sentence like
     ``在 2024 年之後`` does not glue 在/年 into a bogus bigram.
     """
+    # 找出所有連續的 CJK 字元區塊
     runs = _CJK_RUN_RE.findall(text or "")
     if not runs:
         return []
+    # 只取最長的一段連續 CJK，避免把中間夾雜的非 CJK 字元黏成假 bigram
     run = max(runs, key=len)
     if len(run) == 1:
         return [run]
+    # 以字元 bigram 近似「詞」，衡量改寫後保留了多少原問內容
     return [run[i] + run[i + 1] for i in range(len(run) - 1)]
 
 
 def cjk_chars(text: str) -> list[str]:
     """CJK characters of the longest contiguous run, in order."""
+    # 找出所有連續的 CJK 字元區塊
     runs = _CJK_RUN_RE.findall(text or "")
     if not runs:
         return []
+    # 取最長連續 CJK 區塊並轉為字元列表，保留順序
     return list(max(runs, key=len))
 
 
@@ -260,11 +276,13 @@ def proper_nouns(text: str) -> list[str]:
     for i, m in enumerate(_PROPER_RE.finditer(text or "")):
         word = m.group(0)
         lower = word.lower()
+        # 過濾停用詞與句首功能／疑問詞，避免把一般詞當專有名詞
         if lower in STOPWORDS or lower in SENTENCE_LEADERS:
             continue
         # 句首且是疑問／功能詞 → 排除；句首但不是 leader（如 "Chelsea won"）→ 保留
         if i == 0 and m.start() == 0 and lower in SENTENCE_LEADERS:
             continue
+        # 轉小寫後收集，作為可追溯的實體線索
         found.append(lower)
     return found
 
@@ -272,8 +290,10 @@ def proper_nouns(text: str) -> list[str]:
 def years_and_numbers(text: str) -> list[str]:
     """Years and standalone numbers, normalised (thousands separators removed)."""
     out: list[str] = []
+    # 先收集年份（1xxx / 20xx），作為時間錨點
     for m in _YEAR_RE.finditer(text or ""):
         out.append(m.group(0))
+    # 再收集其餘獨立數字，去除尾端標點；已存在的（如年份）不重複加入
     for m in _NUMBER_RE.finditer(text or ""):
         token = m.group(0).rstrip(".,")
         if token and token not in out:
@@ -283,6 +303,7 @@ def years_and_numbers(text: str) -> list[str]:
 
 def month_names(text: str) -> list[str]:
     """Month names/abbreviations present in ``text`` (used for time anchors)."""
+    # 找出所有月份名稱／縮寫並轉小寫，供時間錨點使用
     return [m.group(0).lower() for m in _MONTH_RE.finditer(text or "")]
 
 

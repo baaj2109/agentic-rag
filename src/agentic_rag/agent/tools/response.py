@@ -43,14 +43,17 @@ class ToolResponse:
 
     @classmethod
     def success(cls, text: str, data: dict[str, Any] | None = None, **kw: Any) -> ToolResponse:
+        # 建立成功狀態的回應
         return cls(status=ToolStatus.SUCCESS, text=text, data=data or {}, **kw)
 
     @classmethod
     def partial(cls, text: str, data: dict[str, Any] | None = None, **kw: Any) -> ToolResponse:
+        # 建立部分成功狀態的回應
         return cls(status=ToolStatus.PARTIAL, text=text, data=data or {}, **kw)
 
     @classmethod
     def error(cls, text: str, error_code: str = "UNKNOWN", **kw: Any) -> ToolResponse:
+        # 建立錯誤狀態的回應
         return cls(status=ToolStatus.ERROR, text=text, error_code=error_code, **kw)
 
     # --- serialisation ---
@@ -70,9 +73,12 @@ class ToolResponse:
     def to_tool_message(self) -> str:
         """Format as a message string for the LLM (tri-state aware)."""
         if self.status == ToolStatus.ERROR:
+            # 錯誤狀態加上錯誤前綴
             return f"[Tool Error] {self.text}"
         if self.status == ToolStatus.PARTIAL:
+            # 部分結果加上部分前綴
             return f"[Partial Result] {self.text}"
+        # 成功狀態直接回傳文字
         return self.text
 
     def __str__(self) -> str:
@@ -94,9 +100,13 @@ def tool_text(output: Any) -> str:
         The human-readable text of the result.
     """
     if isinstance(output, ToolResponse):
+        # 結構化回應轉為訊息文字
         return output.to_tool_message()
     if isinstance(output, str):
+        # 純字串直接回傳
         return output
     if isinstance(output, BaseModel):
+        # pydantic 模型序列化為 JSON
         return output.model_dump_json()
+    # 其他型別轉為字串
     return str(output)

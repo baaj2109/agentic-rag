@@ -6,7 +6,7 @@ import re
 from agentic_rag.llm.client import LLMClient
 
 # 評分 prompt：要求 LLM 以 JSON 格式回傳 correctness 與 groundedness 分數（1-5）
-# 注意：不使用 explanation 欄位，避免字串內含括弧干擾解析
+# 注意：不使用 explanation 欄位，避免字串內含括弧幹擾解析
 JUDGE_SYSTEM_PROMPT = """You are an impartial judge evaluating the quality of an AI agent's answer.
 Score the answer on two dimensions (1-5):
 
@@ -33,7 +33,7 @@ def _extract_json(text: str) -> dict | None:
       2. Find a `````json```` code fence and parse its content.
       3. Find the first ``{`` … ``}`` pair (outermost) and parse.
     """
-    if not text:
+    if not text:  # 空回應無法解析
         return None
 
     # Strategy 1: 整段文字就是純 JSON
@@ -79,21 +79,21 @@ async def judge_answer(question: str, answer: str, expected_hints: list[str] | N
     sys_prompt = JUDGE_SYSTEM_PROMPT
     user_prompt = JUDGE_USER_PROMPT.format(question=question, answer=answer or "(empty)", expected_hints=hints)
 
-    llm = LLMClient()
+    llm = LLMClient()  # 建立 LLM 客戶端
     result = await llm.generate(
         [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
         temperature=0.0,
         max_tokens=1024,
     )
-    content = result.text
+    content = result.text  # 取得回應文字
 
-    parsed = _extract_json(content)
+    parsed = _extract_json(content)  # 嘗試從回應萃取 JSON
     if parsed:
         try:
-            correctness = float(parsed.get("correctness", 3))
-            groundedness = float(parsed.get("groundedness", 3))
-            return min(correctness, 5.0), min(groundedness, 5.0)
+            correctness = float(parsed.get("correctness", 3))  # 取得正確性分數
+            groundedness = float(parsed.get("groundedness", 3))  # 取得紮根性分數
+            return min(correctness, 5.0), min(groundedness, 5.0)  # 上限 5.0
         except (TypeError, ValueError):
             pass
 
-    return 3.0, 3.0
+    return 3.0, 3.0  # 解析失敗時的預設分數

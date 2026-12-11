@@ -65,12 +65,12 @@ async def lifespan(app: FastAPI):
         app: The FastAPI application instance.
     """
     # 在應用啟動時初始化共享實例（graph、store、embeddings）
-    app.state.graph = AgentGraph()
-    app.state.store = VectorStore()
-    app.state.embeddings = EmbeddingClient()
+    app.state.graph = AgentGraph()  # Agent 圖實例
+    app.state.store = VectorStore()  # 向量儲存實例
+    app.state.embeddings = EmbeddingClient()  # 嵌入客戶端實例
     yield
     # shutdown: flush Langfuse
-    await app.state.graph._tracer.ashutdown()
+    await app.state.graph._tracer.ashutdown()  # 關閉追蹤器並 flush
 
 
 app = FastAPI(title="Agentic RAG API", version="0.1.0", lifespan=lifespan)
@@ -95,8 +95,8 @@ async def stats():
         StatsResponse: Chunk count, LLM provider, and model name.
     """
     store: VectorStore = app.state.store
-    total = store.count()
-    return StatsResponse(total_chunks=total, provider=settings.llm_provider, model=settings.llm_model)
+    total = store.count()  # 取得向量庫總區塊數
+    return StatsResponse(total_chunks=total, provider=settings.llm_provider, model=settings.llm_model)  # 回傳統計資訊
 
 
 @app.post("/query", response_model=QueryResponse)
@@ -110,23 +110,25 @@ async def query(req: QueryRequest):
         QueryResponse: Answer, trace steps, sources, and completion status.
     """
     graph: AgentGraph = app.state.graph
-    thread = req.thread_id or str(uuid.uuid4())
+    thread = req.thread_id or str(uuid.uuid4())  # 產生或使用執行緒 ID
     try:
-        result = await graph.query(req.question, thread_id=thread, file_search_path=req.file_search_path)
+        result = await graph.query(
+            req.question, thread_id=thread, file_search_path=req.file_search_path
+        )  # 執行 RAG 查詢
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e))  # 查詢失敗回傳 500
 
     # 從 state 中提取 trace steps 和 sources
     steps = [
         {"role": m.get("role"), "content": m.get("content", "")[:200]}
         for m in result.messages
         if m.get("role") in ("assistant", "tool")
-    ]
+    ]  # 提取 trace 步驟
     return QueryResponse(
-        answer=result.answer,
-        steps=steps,
-        sources=[c.metadata.get("source", "") for c in result.retrieved_chunks],
-        finished=result.finished,
+        answer=result.answer,  # 回答內容
+        steps=steps,  # 追蹤步驟
+        sources=[c.metadata.get("source", "") for c in result.retrieved_chunks],  # 來源清單
+        finished=result.finished,  # 是否完成
     )
 
 
@@ -145,18 +147,18 @@ async def index(req: IndexRequest):
 
     path = Path(req.source)
     if not path.exists() and not req.source.startswith(("http://", "https://")):
-        raise HTTPException(status_code=404, detail=f"Path not found: {req.source}")
+        raise HTTPException(status_code=404, detail=f"Path not found: {req.source}")  # 來源不存在
 
     # 載入 → 分割 → 嵌入 → 儲存
-    docs = await DocumentLoader.load(req.source)
-    chunker = TextChunker(chunk_size=req.chunk_size, overlap=req.chunk_overlap)
-    chunks = chunker.chunk_documents(docs)
+    docs = await DocumentLoader.load(req.source)  # 載入文件
+    chunker = TextChunker(chunk_size=req.chunk_size, overlap=req.chunk_overlap)  # 建立分塊器
+    chunks = chunker.chunk_documents(docs)  # 將文件切分成區塊
 
-    texts = [c.content for c in chunks]
-    embeds = await embeddings.embed(texts)
-    store.add_chunks(chunks, embeddings=embeds)
+    texts = [c.content for c in chunks]  # 取出區塊文字
+    embeds = await embeddings.embed(texts)  # 計算嵌入向量
+    store.add_chunks(chunks, embeddings=embeds)  # 儲存至向量庫
 
-    return IndexResponse(chunks_count=len(chunks), source=req.source)
+    return IndexResponse(chunks_count=len(chunks), source=req.source)  # 回傳索引結果
 
 
 @app.post("/index/file", response_model=IndexResponse)
@@ -174,26 +176,26 @@ async def index_file(file: UploadFile, chunk_size: int = 512, chunk_overlap: int
     store: VectorStore = app.state.store
     embeddings: EmbeddingClient = app.state.embeddings
 
-    filename = file.filename or f"upload_{uuid.uuid4().hex[:8]}"
-    content = await file.read()
+    filename = file.filename or f"upload_{uuid.uuid4().hex[:8]}"  # 取得檔案名稱
+    content = await file.read()  # 讀取上傳內容
 
     import tempfile
 
     # 使用 NamedTemporaryFile 作為 context manager 確保自動刪除
     with tempfile.NamedTemporaryFile(suffix=f"_{filename}", delete=True) as temp:
-        temp.write(content)
+        temp.write(content)  # 寫入暫存檔
         temp.flush()
 
-        docs = await DocumentLoader.load(temp.name)
+        docs = await DocumentLoader.load(temp.name)  # 載入文件
 
-        chunker = TextChunker(chunk_size=chunk_size, overlap=chunk_overlap)
-        chunks = chunker.chunk_documents(docs)
+        chunker = TextChunker(chunk_size=chunk_size, overlap=chunk_overlap)  # 建立分塊器
+        chunks = chunker.chunk_documents(docs)  # 將文件切分成區塊
 
-        texts = [c.content for c in chunks]
-        embeds = await embeddings.embed(texts)
-        store.add_chunks(chunks, embeddings=embeds)
+        texts = [c.content for c in chunks]  # 取出區塊文字
+        embeds = await embeddings.embed(texts)  # 計算嵌入向量
+        store.add_chunks(chunks, embeddings=embeds)  # 儲存至向量庫
 
-    return IndexResponse(chunks_count=len(chunks), source=filename)
+    return IndexResponse(chunks_count=len(chunks), source=filename)  # 回傳索引結果
 
 
 @app.delete("/reset")
@@ -204,10 +206,12 @@ async def reset():
         dict: ``{"status": "reset"}``.
     """
     store: VectorStore = app.state.store
-    store.delete_collection()
-    return {"status": "reset"}
+    store.delete_collection()  # 清空向量集合
+    return {"status": "reset"}  # 回傳重設狀態
 
 
 def run():
     """Launch the uvicorn dev server."""
-    uvicorn.run("agentic_rag.api:app", host=settings.api_host, port=settings.api_port, reload=True)
+    uvicorn.run(
+        "agentic_rag.api:app", host=settings.api_host, port=settings.api_port, reload=True
+    )  # 啟動 uvicorn 伺服器

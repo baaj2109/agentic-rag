@@ -38,9 +38,11 @@ class ToolRegistry:
             vector_store: Optional vector store instance. Defaults to a new VectorStore.
             on_status: Optional status callback for progress display.
         """
+        # 初始化向量儲存與嵌入客戶端
         self.store = vector_store or VectorStore()
         self.embeddings = EmbeddingClient()
         self._on_status = on_status
+        # 註冊工具名稱與對應實作
         self._tools: dict[str, Any] = {
             "retrieve": self.retrieve,
             "file_search": self.file_search,
@@ -81,14 +83,18 @@ class ToolRegistry:
         Returns:
             str: The output of the tool execution, or an error message.
         """
+        # 依名稱取得工具實作
         fn = self._tools.get(name)
         if not fn:
             return f"Error: unknown tool '{name}'"
 
+        # 為檔案類工具注入 base_path
         if name in ("list_files", "read_file", "read_table", "file_search", "tree", "get_base_path", "markitdown"):
             arguments["base_path"] = file_search_path
+        # file_search 相容 query 參數
         if name == "file_search" and "pattern" not in arguments and "query" in arguments:
             arguments["pattern"] = arguments.pop("query")
+        # decompose 工具注入額外參數
         if name == "decompose":
             arguments["file_search_path"] = file_search_path
             arguments["on_status"] = self._on_status
@@ -97,8 +103,10 @@ class ToolRegistry:
             arguments.setdefault("spec", None)
 
         try:
+            # 執行工具並回傳結果
             return await fn(**arguments)
         except Exception as e:
+            # 捕捉例外並回傳錯誤訊息
             return f"Error executing {name}: {e}"
 
 

@@ -74,7 +74,7 @@ def _get_key_files(root: Path, max_files: int = 15) -> str:
     Returns:
         Concatenated file excerpts with path and character-count headers.
     """
-    parts: list[str] = []
+    parts: list[str] = []  # 儲存各檔案內容片段的清單
 
     # Phase 1: 根目錄常見的專案描述與設定檔案
     root_patterns = [
@@ -108,7 +108,7 @@ def _get_key_files(root: Path, max_files: int = 15) -> str:
         "Gemfile",
         "Podfile",
     ]
-    seen: set[Path] = set()
+    seen: set[Path] = set()  # 記錄已處理檔案，避免重複收錄
     for pat in root_patterns:
         for fp in root.glob(pat):
             if fp in seen:
@@ -126,7 +126,7 @@ def _get_key_files(root: Path, max_files: int = 15) -> str:
     for src_dir in ("src", "lib", "app", "source", "core", "main"):
         src_path = root / src_dir
         if src_path.is_dir():
-            src_files: list[Path] = []
+            src_files: list[Path] = []  # 收集源碼目錄下的原始碼檔案
             for ext in ("*.py", "*.js", "*.ts", "*.rs", "*.go", "*.java", "*.rb", "*.php", "*.c", "*.cpp", "*.h"):
                 src_files.extend(src_path.rglob(ext))
             # 依檔案大小降序排列（越大通常越重要）
@@ -201,23 +201,25 @@ async def generate_benchmark(directory: str, output_path: str, per_category: int
     Returns:
         List of parsed QA dicts (each with question, category, difficulty, etc.).
     """
-    root = Path(directory).expanduser().resolve()
-    if not root.is_dir():
+    root = Path(directory).expanduser().resolve()  # 解析並正規化目標目錄路徑
+    if not root.is_dir():  # 驗證目標目錄是否存在
         raise ValueError(f"Directory does not exist: {root}")
 
     # 掃描目錄結構與關鍵檔案
-    tree = _get_directory_tree(root)
-    key_files = _get_key_files(root)
+    tree = _get_directory_tree(root)  # 建立目錄樹文字表示
+    key_files = _get_key_files(root)  # 讀取關鍵檔案內容
 
     # 組裝 prompt 並呼叫 LLM 生成
-    prompt = GENERATE_PROMPT.format(tree=tree, key_files=key_files, per_category=per_category)
+    prompt = GENERATE_PROMPT.format(tree=tree, key_files=key_files, per_category=per_category)  # 組裝生成 prompt
 
-    llm = LLMClient()
-    result = await llm.generate([{"role": "system", "content": prompt}], temperature=0.7, max_tokens=4096)
-    content = result.text
+    llm = LLMClient()  # 建立 LLM 客戶端
+    result = await llm.generate(
+        [{"role": "system", "content": prompt}], temperature=0.7, max_tokens=4096
+    )  # 呼叫 LLM 生成 QA pairs
+    content = result.text  # 取得 LLM 回應文字
 
     # 逐行解析 JSON，跳過空白行與程式碼圍欄標記
-    items = []
+    items = []  # 儲存解析後的 QA 項目
     for line in content.strip().split("\n"):
         line = line.strip()
         if not line:
@@ -225,15 +227,15 @@ async def generate_benchmark(directory: str, output_path: str, per_category: int
         if line.startswith("```"):
             continue
         try:
-            parsed = json.loads(line)
-            if "question" in parsed and parsed["question"].strip():
-                items.append(parsed)
+            parsed = json.loads(line)  # 解析單行 JSON
+            if "question" in parsed and parsed["question"].strip():  # 僅保留含有效 question 的項目
+                items.append(parsed)  # 加入有效項目
         except json.JSONDecodeError:
             continue
 
     # 寫入輸出檔案（每行一個 JSON object）
     with open(output_path, "w", encoding="utf-8") as f:
         for item in items:
-            f.write(json.dumps(item, ensure_ascii=False) + "\n")
+            f.write(json.dumps(item, ensure_ascii=False) + "\n")  # 寫入單筆 JSON
 
     return items

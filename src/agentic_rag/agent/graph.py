@@ -56,6 +56,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
     a disabled node stays registered but is bypassed (see ``_node``).
     """
 
+    # Per-instance checkpointer cache. Previously a class attribute, which leaked
     _checkpointer = None
 
     # region Initialization & Spec

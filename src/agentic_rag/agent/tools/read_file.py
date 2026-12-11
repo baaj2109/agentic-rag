@@ -11,7 +11,7 @@ from rich import print
 _MARKITDOWN_EXTENSIONS: set[str] = {
     ".pdf",
     ".docx",
-    ".doc.xlsx",
+    ".xlsx",
     ".xls",
     ".pptx",
     ".ppt",
@@ -39,53 +39,57 @@ async def read_file(path: str, max_lines: int = 30, offset: int = 0, base_path: 
     Returns:
         File contents as a string, with a continuation hint if truncated.
     """
-    root = Path(base_path or settings.file_search_path).expanduser().resolve()
-    file_path = Path(path).expanduser()
+    root = Path(base_path or settings.file_search_path).expanduser().resolve()  # 解析允許的根搜尋路徑
+    file_path = Path(path).expanduser()  # 展開使用者家目錄符號
     if not file_path.is_absolute():
         # 相對路徑：相對於 file_search_base_path 來解析
         file_path = (root / path).resolve()
     else:
-        file_path = file_path.resolve()
+        file_path = file_path.resolve()  # 絕對路徑標準化
 
     # 安全檢查：確保檔案在允許的搜尋路徑內
-    temp_root = settings.temp_folder.resolve()
+    temp_root = settings.temp_folder.resolve()  # 解析暫存資料夾路徑
     allowed = (
-        str(file_path).startswith(str(root) + "/")
+        str(file_path).startswith(str(root) + "/")  # 檔案在根路徑底下
         or file_path == root
-        or str(file_path).startswith(str(temp_root) + "/")
+        or str(file_path).startswith(str(temp_root) + "/")  # 或在暫存路徑底下
         or file_path == temp_root
     )
     if not allowed:
         return f"Error: File '{path}' is outside the current base search path ({root}). If you want to access this file, please call `set_base_path(path='{file_path.parent}')` first."
 
-    if not file_path.exists():
+    if not file_path.exists():  # 檔案不存在時回傳錯誤
         return f"Error: File '{path}' does not exist."
-    if not file_path.is_file():
+    if not file_path.is_file():  # 非檔案（例如目錄）時回傳錯誤
         return f"Error: '{path}' is not a file."
 
     def _read_lines(p: Path, start: int, count: int) -> tuple[list[str], bool]:
-        with p.open("r", encoding="utf-8") as f:
+        with p.open("r", encoding="utf-8") as f:  # 以 UTF-8 開啟檔案
             # 使用 islice 效率更高，避免 read_text() 一次讀入全檔
-            lines = list(itertools.islice(f, start, start + count + 1))
-            has_more = len(lines) > count
+            lines = list(itertools.islice(f, start, start + count + 1))  # 只切出需要的行數
+            has_more = len(lines) > count  # 是否還有更多內容
             if has_more:
-                lines = lines[:-1]
-            return [line.rstrip("\n") for line in lines], has_more
+                lines = lines[:-1]  # 移除多讀的一行
+            return [line.rstrip("\n") for line in lines], has_more  # 去除換行符並回傳
 
     try:
-        lines, has_more = await asyncio.to_thread(_read_lines, file_path, offset, max_lines)
+        lines, has_more = await asyncio.to_thread(_read_lines, file_path, offset, max_lines)  # 在執行緒中讀取檔案行
 
-        content = "\n".join(lines)
+        content = "\n".join(lines)  # 將行列表組合成字串
 
         # Strip HTML tags for .html/.htm files to improve LLM comprehension
-        if file_path.suffix.lower() in (".html", ".htm"):
+        if file_path.suffix.lower() in (".html", ".htm"):  # HTML 檔案需清理標籤
             import re
 
             # Remove <style> and <script> blocks entirely (CSS/JS junk)
-            content = re.sub(r"<style[^>]*>.*?</style>", " ", content, flags=re.DOTALL | re.IGNORECASE)
-            content = re.sub(r"<script[^>]*>.*?</script>", " ", content, flags=re.DOTALL | re.IGNORECASE)
+            content = re.sub(
+                r"<style[^>]*>.*?</style>", " ", content, flags=re.DOTALL | re.IGNORECASE
+            )  # 移除 style 區塊
+            content = re.sub(
+                r"<script[^>]*>.*?</script>", " ", content, flags=re.DOTALL | re.IGNORECASE
+            )  # 移除 script 區塊
             # Remove all remaining HTML tags
-            content = re.sub(r"<[^>]+>", " ", content)
+            content = re.sub(r"<[^>]+>", " ", content)  # 移除其餘 HTML 標籤
             # Decode common HTML entities
             content = (
                 content.replace("&amp;", "&")
@@ -95,23 +99,23 @@ async def read_file(path: str, max_lines: int = 30, offset: int = 0, base_path: 
                 .replace("&#39;", "'")
                 .replace("&nbsp;", " ")
             )
-            content = re.sub(r"\s+", " ", content).strip()
+            content = re.sub(r"\s+", " ", content).strip()  # 壓縮空白並去除前後空白
 
         end = offset + len(lines)
         start_line = offset + 1
         end_line = offset + len(lines)
-        if settings.debug:
+        if settings.debug:  # 除錯模式下印出讀取資訊
             print(
                 f"[bold green] read file[/bold green] [gray]{file_path}[/gray] [dim](lines {start_line}-{end_line})[/dim]"
             )
-        if has_more:
+        if has_more:  # 還有更多內容時附加續讀提示
             content += f"\n\n... (showing lines {offset + 1}-{end} — use offset={end} to read next chunk)"
-        elif offset > 0:
+        elif offset > 0:  # 已讀到檔尾
             content += f"\n\n... (showing lines {offset + 1}-{end} — end of file)"
         return content
-    except UnicodeDecodeError:
+    except UnicodeDecodeError:  # 非文字編碼，嘗試用 MarkItDown 轉換
         ext = file_path.suffix.lower()
-        if ext not in _MARKITDOWN_EXTENSIONS:
+        if ext not in _MARKITDOWN_EXTENSIONS:  # 不支援的格式直接回錯誤
             return (
                 f"Error reading file '{path}': File is not a supported document format. "
                 f"Unsupported file extension '{ext}'. "
@@ -120,10 +124,10 @@ async def read_file(path: str, max_lines: int = 30, offset: int = 0, base_path: 
 
         from agentic_rag.agent.tools.markitdown import markitdown as md_tool
 
-        result = await md_tool(path, base_path)
+        result = await md_tool(path, base_path)  # 呼叫 MarkItDown 轉為 Markdown
         if result.startswith("Error"):
             return result
-        out_path = result.split("\n\n")[0].replace("Converted to Markdown: ", "")
-        return await read_file(out_path, max_lines, offset, base_path)
+        out_path = result.split("\n\n")[0].replace("Converted to Markdown: ", "")  # 解析輸出檔路徑
+        return await read_file(out_path, max_lines, offset, base_path)  # 遞迴讀取轉換後的檔案
     except Exception as e:
-        return f"Error reading file '{path}': {e}"
+        return f"Error reading file '{path}': {e}"  # 其他例外回傳錯誤訊息

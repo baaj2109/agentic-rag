@@ -23,44 +23,52 @@ FRAMES_DATASET = "google/frames-benchmark"
 
 
 def _extract_wikipedia_title(url: str) -> str:
-    m = re.search(r"/wiki/(.+?)(?:#|$)", url)
-    if not m:
+    m = re.search(r"/wiki/(.+?)(?:#|$)", url)  # 從 URL 萃取 wiki 標題
+    if not m:  # 無法解析標題
         return ""
-    title = unquote(m.group(1))
-    return title.replace("_", " ")
+    title = unquote(m.group(1))  # URL 解碼
+    return title.replace("_", " ")  # 底線轉空白
 
 
 async def _download_article(client: httpx.AsyncClient, title: str) -> str:
-    params = {"action": "parse", "page": title, "prop": "text", "formatversion": 2, "format": "json"}
+    params = {
+        "action": "parse",
+        "page": title,
+        "prop": "text",
+        "formatversion": 2,
+        "format": "json",
+    }  # Wikipedia API 參數
     try:
-        resp = await client.get(WIKI_API, params=params)
-        resp.raise_for_status()
-        data = resp.json()
-        html = data.get("parse", {}).get("text", "")
-        if html:
-            from bs4 import BeautifulSoup
+        resp = await client.get(WIKI_API, params=params)  # 呼叫 Wikipedia API
+        resp.raise_for_status()  # 檢查 HTTP 狀態
+        data = resp.json()  # 解析 JSON 回應
+        html = data.get("parse", {}).get("text", "")  # 取得文章 HTML
+        if html:  # 有內容才解析
+            from bs4 import BeautifulSoup  # 延遲匯入
 
-            soup = BeautifulSoup(html, "html.parser")
-            for tag in soup.select(".infobox, .navbox, .reflist, .references, .mw-empty-elt, .toc, .side-box"):
-                tag.decompose()
-            return str(soup)
+            soup = BeautifulSoup(html, "html.parser")  # 解析 HTML
+            for tag in soup.select(
+                ".infobox, .navbox, .reflist, .references, .mw-empty-elt, .toc, .side-box"
+            ):  # 移除雜訊元素
+                tag.decompose()  # 刪除元素
+            return str(soup)  # 回傳清理後 HTML
     except Exception:  # nosec B110
-        pass
-    return ""
+        pass  # 下載或解析失敗
+    return ""  # 回傳空字串
 
 
 async def _ensure_article(client: httpx.AsyncClient, title: str) -> str:
-    safe = re.sub(r'[\\/*?:"<>|]', "_", title)
-    cache_path = CACHE_DIR / f"{safe}.html"
-    if cache_path.exists():
+    safe = re.sub(r'[\\/*?:"<>|]', "_", title)  # 清理檔名非法字元
+    cache_path = CACHE_DIR / f"{safe}.html"  # cache 檔案路徑
+    if cache_path.exists():  # 命中 cache 直接回傳
         return cache_path.read_text(encoding="utf-8")
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    html = await _download_article(client, title)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)  # 建立 cache 目錄
+    html = await _download_article(client, title)  # 下載文章
     # 空內容（下載失敗/頁面不存在）不寫入 cache，避免污染 — 下次可重試
-    if html.strip():
+    if html.strip():  # 僅在有內容時寫入 cache
         cache_path.write_text(html, encoding="utf-8")
-    await asyncio.sleep(0.3)
-    return html
+    await asyncio.sleep(0.3)  # 禮貌性延遲，避免請求過快
+    return html  # 回傳 HTML
 
 
 JUDGE_SYSTEM_PROMPT = (
@@ -81,7 +89,7 @@ JUDGE_USER_PROMPT = (
 
 
 def _substring_match(answer: str, gold_answer: str) -> bool:
-    return bool(gold_answer) and gold_answer.lower() in answer.lower()
+    return bool(gold_answer) and gold_answer.lower() in answer.lower()  # 子字串比對捷徑
 
 
 async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LLMClient) -> float:
@@ -91,12 +99,12 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
     decides, tolerating formatting/phrasing differences (numbers-as-words,
     dates, units). Falls back to the substring result if judging fails.
     """
-    if _substring_match(answer, gold_answer):
+    if _substring_match(answer, gold_answer):  # 子字串命中直接視為正確
         return 1.0
-    if not (answer or "").strip():
+    if not (answer or "").strip():  # 空答案直接錯誤
         return 0.0
     try:
-        result = await llm.generate(
+        result = await llm.generate(  # 呼叫 LLM 評分
             [
                 {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
                 {
@@ -109,12 +117,12 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
             temperature=0.0,
             max_tokens=64,
         )
-        parsed = _extract_json(result.text)
-        if parsed is not None and "correct" in parsed:
+        parsed = _extract_json(result.text)  # 萃取 JSON
+        if parsed is not None and "correct" in parsed:  # 依 LLM 判斷
             return 1.0 if bool(parsed["correct"]) else 0.0
     except Exception:  # nosec B110
-        pass
-    return 0.0
+        pass  # 評分失敗
+    return 0.0  # 預設錯誤
 
 
 async def run_wiki_eval(
@@ -122,47 +130,47 @@ async def run_wiki_eval(
 ) -> list[EvalResult]:
     """Shared evaluation loop over a list of {question, gold_answer, wiki_links}."""
     n_queries = len(rows)
-    print(f"Running {n_queries} queries")
+    print(f"Running {n_queries} queries")  # 印出查詢數量
 
     async def _auto_confirm(question: str) -> str:
         return "yes"
 
-    graph = AgentGraph(on_ask_user=_auto_confirm)
-    judge_llm = LLMClient()
-    results: list[EvalResult] = []
+    graph = AgentGraph(on_ask_user=_auto_confirm)  # 建立 agent graph，自動確認
+    judge_llm = LLMClient()  # 評分用 LLM 客戶端
+    results: list[EvalResult] = []  # 儲存評估結果
 
-    headers = {"User-Agent": "agentic-rag/0.1.0 (eval; mailto:user@example.com)"}
-    async with httpx.AsyncClient(timeout=30.0, headers=headers) as client:
-        for i, sample in enumerate(rows):
-            question = sample["question"] if "question" in sample else sample["Prompt"]
-            gold_answer = sample.get("gold_answer", sample.get("Answer", ""))
-            raw_links = sample.get("wiki_links", sample.get("wiki_links", []))
+    headers = {"User-Agent": "agentic-rag/0.1.0 (eval; mailto:user@example.com)"}  # HTTP 標頭
+    async with httpx.AsyncClient(timeout=30.0, headers=headers) as client:  # HTTP 客戶端
+        for i, sample in enumerate(rows):  # 逐筆評估
+            question = sample["question"] if "question" in sample else sample["Prompt"]  # 取得問題
+            gold_answer = sample.get("gold_answer", sample.get("Answer", ""))  # 取得標準答案
+            raw_links = sample.get("wiki_links", sample.get("wiki_links", []))  # 取得 wiki 連結
             if isinstance(raw_links, str):
                 try:
-                    raw_links = ast.literal_eval(raw_links)
+                    raw_links = ast.literal_eval(raw_links)  # 解析字串為 list
                 except (ValueError, SyntaxError):
                     raw_links = [raw_links]
 
             if verbose:
                 print(f"\n  [{i + 1}/{n_queries}] {question[:80]}...")
 
-            tmp_dir = Path(tempfile.mkdtemp(prefix="wiki_"))
+            tmp_dir = Path(tempfile.mkdtemp(prefix="wiki_"))  # 建立暫存目錄
             articles_written = 0
             try:
-                for url in raw_links:
-                    title = _extract_wikipedia_title(url)
-                    if not title:
+                for url in raw_links:  # 下載每篇 wiki 文章
+                    title = _extract_wikipedia_title(url)  # 萃取標題
+                    if not title:  # 無標題則跳過
                         continue
-                    html = await _ensure_article(client, title)
-                    if html.strip():
-                        safe = re.sub(r'[\\/*?:"<>|]', "_", title)
-                        (tmp_dir / f"{safe}.html").write_text(html, encoding="utf-8")
-                        articles_written += 1
+                    html = await _ensure_article(client, title)  # 確保文章已下載
+                    if html.strip():  # 有內容才寫入檔案
+                        safe = re.sub(r'[\\/*?:"<>|]', "_", title)  # 清理檔名
+                        (tmp_dir / f"{safe}.html").write_text(html, encoding="utf-8")  # 寫入 HTML 檔
+                        articles_written += 1  # 計數已寫入文章
 
                 if verbose:
                     print(f"    Articles: {articles_written}  Gold: {gold_answer[:60]}")
 
-                file_list = "\n".join(f"  - {f.name}" for f in sorted(tmp_dir.iterdir()))
+                file_list = "\n".join(f"  - {f.name}" for f in sorted(tmp_dir.iterdir()))  # 列出檔案
                 strategy = f"""Available local files (each is a Wikipedia article in HTML format):
 {file_list}
 
@@ -173,13 +181,13 @@ Rules:
 4. When all sub-facts are found, combine them and call submit_answer.
 
 """
-                start = time.perf_counter()
+                start = time.perf_counter()  # 記錄開始時間
 
                 async def noop(msg: str):
                     pass
 
                 graph.on_status = noop
-                state = await graph.query(
+                state = await graph.query(  # 執行 agent 查詢
                     question=question,
                     thread_id=f"{category}_{i}",
                     allow_web_search=False,
@@ -187,14 +195,14 @@ Rules:
                     system_prompt_suffix=strategy,
                     max_steps=max_steps,
                 )
-                elapsed = (time.perf_counter() - start) * 1000
+                elapsed = (time.perf_counter() - start) * 1000  # 計算延遲
             finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+                shutil.rmtree(tmp_dir, ignore_errors=True)  # 清理暫存目錄
 
-            accuracy = await _frames_accuracy(state.answer or "", gold_answer, question, judge_llm)
+            accuracy = await _frames_accuracy(state.answer or "", gold_answer, question, judge_llm)  # 計算正確性
 
             tool_calls: list[ToolCallRecord] = []
-            for msg in state.messages:
+            for msg in state.messages:  # 萃取 tool calls
                 if msg.get("role") == "assistant" and msg.get("tool_calls"):
                     for tc in msg["tool_calls"]:
                         fn = tc.get("function", {})
@@ -202,7 +210,7 @@ Rules:
                             args = json.loads(fn.get("arguments", "{}"))
                         except (json.JSONDecodeError, TypeError):
                             args = {}
-                        tool_calls.append(ToolCallRecord(name=fn.get("name", ""), arguments=args))
+                        tool_calls.append(ToolCallRecord(name=fn.get("name", ""), arguments=args))  # 記錄 tool call
                 elif msg.get("role") == "tool":
                     if tool_calls:
                         tool_calls[-1].output = msg.get("content", "")
@@ -233,15 +241,15 @@ Rules:
                     f"    Acc: {acc_label}  ({elapsed / 1000:.1f}s, {max(0, max_steps - state.remaining_steps)} steps)"
                 )
 
-    await graph._tracer.ashutdown()
+    await graph._tracer.ashutdown()  # 關閉 tracer
 
     n = len(results)
-    if n == 0:
+    if n == 0:  # 無結果則提早返回
         print("No queries evaluated.")
         return results
-    avg_acc = sum(r.correctness_score for r in results) / n
-    avg_lat = sum(r.latency_ms for r in results) / n
-    avg_iter = sum(r.total_iterations for r in results) / n
+    avg_acc = sum(r.correctness_score for r in results) / n  # 平均正確率
+    avg_lat = sum(r.latency_ms for r in results) / n  # 平均延遲
+    avg_iter = sum(r.total_iterations for r in results) / n  # 平均迭代數
     print(f"\n{'=' * 60}")
     print(f"{category} Eval Summary ({n} queries)")
     print(f"  Avg accuracy:   {avg_acc:.1%}")
@@ -249,10 +257,10 @@ Rules:
     print(f"  Avg iterations: {avg_iter:.1f}")
     print(f"{'=' * 60}")
 
-    if output:
+    if output:  # 有指定輸出路徑則匯出報告
         from agentic_rag.eval.reporter import export_report
 
-        export_report(results, output)
+        export_report(results, output)  # 匯出報告
         print(f"\nReport saved to {output}")
 
     return results
@@ -269,23 +277,25 @@ async def run_frames_eval(
     try:
         from datasets import load_dataset
     except ImportError:
-        raise ImportError("Install datasets: uv add datasets")
+        raise ImportError("Install datasets: uv add datasets")  # 提示安裝 datasets
 
-    print("Loading FRAMES dataset from HuggingFace...")
-    dataset = load_dataset(FRAMES_DATASET, split="test")  # nosec B615
-    total = len(dataset)
-    if limit and limit < total:
+    print("Loading FRAMES dataset from HuggingFace...")  # 載入資料集
+    dataset = load_dataset(FRAMES_DATASET, split="test")  # nosec B615  # 載入 test split
+    total = len(dataset)  # 總筆數
+    if limit and limit < total:  # 限制筆數
         dataset = dataset.select(range(limit))
 
-    rows = []
-    for sample in dataset:
-        raw_links = sample.get("wiki_links", []) or []
+    rows = []  # 儲存正規化後的資料
+    for sample in dataset:  # 正規化每筆資料
+        raw_links = sample.get("wiki_links", []) or []  # 取得 wiki 連結
         if isinstance(raw_links, str):
             try:
-                raw_links = ast.literal_eval(raw_links)
+                raw_links = ast.literal_eval(raw_links)  # 解析字串為 list
             except (ValueError, SyntaxError):
                 raw_links = [raw_links]
-        rows.append({"question": sample["Prompt"], "gold_answer": sample.get("Answer", ""), "wiki_links": raw_links})
+        rows.append(
+            {"question": sample["Prompt"], "gold_answer": sample.get("Answer", ""), "wiki_links": raw_links}
+        )  # 組裝 row
 
-    print(f"Running {len(rows)} queries from FRAMES ({len(rows)}/{total} total)")
-    return await run_wiki_eval(rows, max_steps=max_steps, output=output, verbose=verbose, category="frames")
+    print(f"Running {len(rows)} queries from FRAMES ({len(rows)}/{total} total)")  # 印出執行資訊
+    return await run_wiki_eval(rows, max_steps=max_steps, output=output, verbose=verbose, category="frames")  # 委派執行

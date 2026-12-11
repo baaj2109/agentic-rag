@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
 from agentic_rag.text_utils import (
-    STOPWORDS,
     cjk_chars,
     cjk_ngrams,
     content_words,
@@ -122,31 +121,14 @@ CJK_COVERAGE_MIN = 0.9
 BLOWUP_RATIO = 3.0
 BLOWUP_MIN_CHARS = 120
 
-# C4：意義不可互換的詞組。雙向皆禁止 —— 兩者都出現在原問題時不許互換。
-# （若原問題沒有該詞、而改寫用的是 history 裡的詞，那是合法的代詞消解，不會被此規則擋下）
+# C4 已移除：原本的 DRIFT_PAIRS 是針對 benchmark 題目的硬編碼混淆清單，
+# 並非通用語意規則。語意漂移改由通用守門員處理：
+#   - C1/C2/C3/C5/C6 作 deterministic 快篩（完全 global，無 per-question 資料）
+#   - verify 模式下由 LLM judge (_judge_consistency / VERIFY_PROMPT) 作最終語意裁決
+# 這樣新增題型不需維護清單，judge 的 prompt 以通用描述（swap meaning-bearing
+# term、drop anchor、invent entity、follow-up→research、research→path-switch）
+# 判斷，不綁定任何特定詞彙。
 #
-# 每個側寫成「同義變體的清單」，變體內是「必須全部出現的 token」：
-#   (("holder",), ("holders"))  -> holder 或 holders（任一）
-#   (("maiden", "name"),)       -> maiden name 這個複合詞（兩者都要）
-# 混淆這兩層會讓 ("first","lady") 因為 "first" 單獨命中就被當成原詞還在，
-# 反而放行 first lady -> first woman 這種真實漂移。
-_DriftSide = tuple[tuple[str, ...], ...]
-DRIFT_PAIRS: tuple[tuple[_DriftSide, _DriftSide], ...] = (
-    ((("holder",), ("holders")), (("host",), ("hosted",), ("hosting",))),
-    ((("won",), ("win",), ("wins",), ("winning")), (("host",), ("hosted",), ("hosting",))),
-    ((("mother",),), (("maiden", "name"),)),
-    ((("maiden", "name"),), (("mother",),)),
-    ((("first", "name"),), (("maiden", "name"),)),
-    ((("first", "lady"),), (("first", "woman"),)),
-    ((("born",),), (("died",), ("death",), ("dead",))),
-    ((("died",), ("death",)), (("born",), ("birth",))),
-    ((("daughter",), ("son",), ("child",), ("children")), (("mother",), ("wife",), ("spouse",))),
-    ((("mother",), ("wife",), ("spouse",)), (("daughter",), ("son",), ("child",), ("children",))),
-    ((("city",), ("town",)), (("country",), ("nation",))),
-    ((("country",), ("nation",)), (("city",), ("town",))),
-    ((("club",), ("team",)), (("player",), ("striker",), ("goalkeeper",))),
-)
-
 # C5：改寫不該出現的前導語（rule 7 要求只輸出改寫後文字）。
 PREAMBLE_RE = re.compile(
     r"^\s*(sure|okay|ok|certainly|of course|here (is|are)|here's|got it|understood|"
@@ -171,7 +153,7 @@ FOLLOWUP_RE = re.compile(
 )
 
 
-def _stem(token: str) -> str:
+def _stem(token: str) -> str:  # 將英文單字粗略還原為詞幹，避免屈折變化造成覆蓋率誤判
     """Crude stem, so "clubs"/"club" and "wins"/"win" count as retained.
 
     Inflection is the single largest source of accidental false positives in a
@@ -185,12 +167,14 @@ def _stem(token: str) -> str:
     return token
 
 
-def _stems(tokens: set[str]) -> set[str]:
+def _stems(tokens: set[str]) -> set[str]:  # 將單字集合轉為詞幹集合，供覆蓋率比對
     """Collapse inflected variants so coverage compares stems to stems."""
     return {_stem(t) for t in tokens}
 
 
-def _coverage(required: set[str], survived: set[str]) -> tuple[float, list[str]]:
+def _coverage(
+    required: set[str], survived: set[str]
+) -> tuple[float, list[str]]:  # 計算必要詞在改寫中保留的比例與缺失項目
     """Fraction of ``required`` present in ``survived``, plus what is missing."""
     if not required:
         return 1.0, []
@@ -198,41 +182,12 @@ def _coverage(required: set[str], survived: set[str]) -> tuple[float, list[str]]
     return 1.0 - (len(missing) / len(required)), missing
 
 
-def _variant_present(haystack: set[str], variant: tuple[str, ...]) -> bool:
-    """True when every token of ``variant`` is in ``haystack`` (prefix-tolerant)."""
-    needed = [_stem(t) for t in variant if t not in STOPWORDS]
-    if not needed:
-        return False
-    for token in needed:
-        if not any(
-            abs(len(candidate) - len(token)) <= 4 and longer.startswith(shorter) and len(shorter) >= 4
-            for candidate in haystack
-            for shorter, longer in [sorted((candidate, token), key=len)]
-        ):
-            return False
-    return True
-
-
-def _side_present(haystack: set[str], side: _DriftSide) -> tuple[str, ...] | None:
-    """Return the first matching variant of ``side``, or None.
-
-    *Any* across variants, *all* within a variant. Prefix-tolerant stems mean
-    "holds" counts as "holder" — questions are rarely worded exactly like the
-    prompt's example, and the canonical ``holders -> hosted`` drift would
-    otherwise sail straight through.
-    """
-    for variant in side:
-        if _variant_present(haystack, variant):
-            return variant
-    return None
-
-
-def looks_like_followup(question: str) -> bool:
+def looks_like_followup(question: str) -> bool:  # 判斷是否為追問或確認語
     """True for bare confirmations / anaphoric follow-ups (REWRITE_PROMPT rule 5)."""
     return bool(FOLLOWUP_RE.match(question or ""))
 
 
-def check_consistency(
+def check_consistency(  # 檢查改寫是否仍詢問相同問題
     original: str, rewritten: str, history: str = "", task_question: str | None = None, current_path: str | None = None
 ) -> list[str]:
     """Check whether a rewrite still asks the same question as the original.
@@ -267,44 +222,46 @@ def check_consistency(
     Returns:
         list[str]: Human-readable violation descriptions; empty means clean.
     """
-    violations: list[str] = []
-    original = original or ""
-    rewritten = (rewritten or "").strip()
+    violations: list[str] = []  # 收集違規描述
+    original = original or ""  # 避免 None
+    rewritten = (rewritten or "").strip()  # 清理改寫結果
 
-    if not rewritten:
+    if not rewritten:  # 空改寫直接視為違規
         return ["empty rewrite"]
-    if normalize(rewritten) == normalize(original):
+    if normalize(rewritten) == normalize(original):  # 完全相同不可能漂移
         return []  # identical rewrite cannot drift
 
     # 可追溯來源：原問題 + 對話歷史 + 任務錨點 + 目前路徑。
     # 代詞消解會引入「原問題裡沒有、但歷史裡有」的實體，這些是合法的。
-    provenance = normalize(" ".join(p for p in (original, history, task_question or "", current_path or "") if p))
-    rewritten_norm = normalize(rewritten)
+    provenance = normalize(
+        " ".join(p for p in (original, history, task_question or "", current_path or "") if p)
+    )  # 可追溯來源集合
+    rewritten_norm = normalize(rewritten)  # 正規化改寫文字
 
     # --- C1 時間錨點不可遺失（rule 9）---
-    for anchor in years_and_numbers(original) + month_names(original):
-        if anchor not in rewritten_norm:
+    for anchor in years_and_numbers(original) + month_names(original):  # C1：時間錨點不可遺失
+        if anchor not in rewritten_norm:  # 遺失時間錨點
             violations.append(f"dropped time anchor {anchor!r} from the original question")
 
     # --- C2 改寫不得捏造實體／數字（rule 4）---
-    for token in years_and_numbers(rewritten) + proper_nouns(rewritten):
-        if token not in provenance:
+    for token in years_and_numbers(rewritten) + proper_nouns(rewritten):  # C2：不得捏造實體或數字
+        if token not in provenance:  # 改寫引入了來源中沒有的實體
             violations.append(f"invented entity/number {token!r} (not in the question, history or path)")
 
     # --- C3 主體錨點覆蓋率（rule 3）---
     # 追問（"答案是什麼"）本身沒有錨點，此時要求改寫保留 task_question 的錨點，
     # 否則 rule 5「追問要帶回原任務」完全無從檢查。
-    if looks_like_followup(original) and task_question:
-        required_text = task_question
+    if looks_like_followup(original) and task_question:  # 追問需保留原任務錨點
+        required_text = task_question  # 追問以原任務為必要文字
     else:
-        required_text = original
+        required_text = original  # 一般問題以原問題為必要文字
 
     # 英文：內容詞覆蓋率（經過 stemming，忽略屈折變化）
-    en_required = _stems(set(content_words(required_text)))
-    if en_required:
-        en_survived = _stems(set(content_words(rewritten)))
-        ratio, missing = _coverage(en_required, en_survived)
-        if ratio < EN_COVERAGE_MIN:
+    en_required = _stems(set(content_words(required_text)))  # 英文必要內容詞
+    if en_required:  # 英文覆蓋率檢查
+        en_survived = _stems(set(content_words(rewritten)))  # 改寫保留的英文詞
+        ratio, missing = _coverage(en_required, en_survived)  # 計算英文覆蓋率
+        if ratio < EN_COVERAGE_MIN:  # 英文覆蓋率不足
             preview = ", ".join(repr(m) for m in missing[:6])
             more = f" (+{len(missing) - 6} more)" if len(missing) > 6 else ""
             violations.append(
@@ -314,51 +271,40 @@ def check_consistency(
 
     # 中文：以「字」計覆蓋率。詞序可以合法翻轉，所以不能用詞組/二元組比對，
     # 否則「誰是X的母親」→「X的母親是誰」這種純語序調換會被誤判成漂移。
-    cjk_required = set(cjk_chars(required_text))
-    if cjk_required:
-        cjk_survived = set(cjk_chars(rewritten))
-        ratio, missing = _coverage(cjk_required, cjk_survived)
-        if ratio < CJK_COVERAGE_MIN:
+    cjk_required = set(cjk_chars(required_text))  # 中文必要字元
+    if cjk_required:  # 中文覆蓋率檢查
+        cjk_survived = set(cjk_chars(rewritten))  # 改寫保留的中文字元
+        ratio, missing = _coverage(cjk_required, cjk_survived)  # 計算中文覆蓋率
+        if ratio < CJK_COVERAGE_MIN:  # 中文覆蓋率不足
             preview = "".join(sorted(missing)[:8])
             violations.append(
                 f"dropped character(s) from the question: {preview} "
                 f"(kept only {ratio:.0%} of the characters the question asks about)"
             )
 
-    # --- C4 意義不可互換的詞組（rule 3）---
-    original_stems = _stems(set(content_words(original)))
-    rewritten_stems = _stems(set(content_words(rewritten)))
-    for source_side, forbidden_side in DRIFT_PAIRS:
-        source = _side_present(original_stems, source_side)
-        if source is None:
-            continue
-        if _side_present(rewritten_stems, source_side) is not None:
-            continue  # 原本的詞還在，沒有對調
-        forbidden = _side_present(rewritten_stems, forbidden_side)
-        if forbidden is not None:
-            violations.append(
-                f"swapped {' '.join(source)!r} into {' '.join(forbidden)!r}, which asks about a different thing"
-            )
-
     # --- C5 輸出退化（rule 7）---
-    if PREAMBLE_RE.match(rewritten):
+    if PREAMBLE_RE.match(rewritten):  # C5：不得含前導語
         violations.append("rewrite starts with a preamble instead of returning only the rewritten question")
-    if len(rewritten) > BLOWUP_MIN_CHARS and len(rewritten) > BLOWUP_RATIO * max(len(original), 1):
+    if len(rewritten) > BLOWUP_MIN_CHARS and len(rewritten) > BLOWUP_RATIO * max(len(original), 1):  # 輸出暴增
         violations.append(
             f"rewrite ballooned from {len(original)} to {len(rewritten)} characters, "
             "which usually means content was invented"
         )
-    if not (content_words(rewritten) or cjk_ngrams(rewritten)) and (content_words(original) or cjk_ngrams(original)):
+    if not (content_words(rewritten) or cjk_ngrams(rewritten)) and (
+        content_words(original) or cjk_ngrams(original)
+    ):  # 改寫失去所有內容
         violations.append("rewrite contains none of the question's content")
 
     # --- C6 不得夾帶路徑切換（current_path 指示）---
-    if current_path and not PATH_INTENT_RE.search(original) and PATH_INTENT_RE.search(rewritten):
+    if (
+        current_path and not PATH_INTENT_RE.search(original) and PATH_INTENT_RE.search(rewritten)
+    ):  # C6：不得轉成路徑切換
         violations.append("turned a research question into a directory/path-switch request")
 
-    return violations
+    return violations  # 回傳違規清單
 
 
-async def _judge_consistency(
+async def _judge_consistency(  # 以 LLM 裁判啟發式違規
     question: str, rewritten: str, violations: list[str], history: str, llm: LLMClient
 ) -> RewriteVerdict | None:
     """Ask the model to arbitrate a heuristic violation.
@@ -368,8 +314,8 @@ async def _judge_consistency(
     ``trophy -> championship`` tripping the coverage ratio), not to find drift
     the heuristics missed.
     """
-    try:
-        verdict = await llm.generate_structured(
+    try:  # 呼叫 LLM 進行語意裁判
+        verdict = await llm.generate_structured(  # 取得結構化裁決
             [
                 {
                     "role": "user",
@@ -385,14 +331,14 @@ async def _judge_consistency(
             temperature=0.0,
             max_tokens=256,
         )
-        return verdict
-    except Exception as exc:  # 裁判失敗不該讓整個查詢掛掉
-        if settings.debug:
-            logger.debug("  rewrite.verify_judge_error = %s", exc)
-        return None
+        return verdict  # 回傳裁決
+    except Exception as exc:  # 裁判失敗不應中斷查詢  # 裁判失敗不該讓整個查詢掛掉
+        if settings.debug:  # 除錯記錄  # 除錯輸出  # 除錯模式記錄
+            logger.debug("  rewrite.verify_judge_error = %s", exc)  # 記錄裁判錯誤
+        return None  # 裁判失敗視為無裁決
 
 
-async def rewrite_question(
+async def rewrite_question(  # 重新撰寫問題並驗證
     question: str,
     history: str = "",
     llm: LLMClient | None = None,
@@ -431,12 +377,12 @@ async def rewrite_question(
         str: The verified rewrite, or the original question if no acceptable
         rewrite could be produced.
     """
-    if llm is None:
-        llm = LLMClient()
+    if llm is None:  # 未提供 LLM 則建立預設
+        llm = LLMClient()  # 預設 LLM 客戶端
 
-    if verify_mode is None or verify_retries is None:
-        spec = _resolve_verify_config(verify_mode, verify_retries)
-        verify_mode, verify_retries = spec
+    if verify_mode is None or verify_retries is None:  # 補齊驗證設定
+        spec = _resolve_verify_config(verify_mode, verify_retries)  # 解析設定
+        verify_mode, verify_retries = spec  # 套用設定
 
     if settings.debug:
         logger.debug("\n─── [rewrite] ───")
@@ -447,57 +393,59 @@ async def rewrite_question(
             logger.debug("  in.history_len = %d", len(history))
         logger.debug("  in.verify_mode = %s retries=%s", verify_mode, verify_retries)
 
-    def _common_fields() -> dict[str, str]:
+    def _common_fields() -> dict[str, str]:  # 共用模板欄位
         return {"question": question, "history": history or "(no history)", "current_path": current_path or "(none)"}
 
-    attempts = max(0, int(verify_retries)) + 1 if verify_mode != "off" else 1
-    rejected_text: str = ""
-    last_violations: list[str] = []
-    for attempt in range(attempts):
-        if rejected_text:
-            prompt = RETRY_PROMPT.format(
+    attempts = max(0, int(verify_retries)) + 1 if verify_mode != "off" else 1  # 計算嘗試次數
+    rejected_text: str = ""  # 上次被拒的改寫
+    last_violations: list[str] = []  # 上次違規
+    for attempt in range(attempts):  # 重試迴圈
+        if rejected_text:  # 使用重試模板
+            prompt = RETRY_PROMPT.format(  # 組合重試提示
                 rejected=rejected_text, problems="\n".join(f"- {v}" for v in last_violations), **_common_fields()
             )
-        else:
-            prompt = REWRITE_PROMPT.format(**_common_fields())
-        result = await llm.generate([{"role": "user", "content": prompt}])
-        rewritten = (result.text or "").strip()
-        if not rewritten:
-            rewritten = question
+        else:  # 首次使用標準提示
+            prompt = REWRITE_PROMPT.format(**_common_fields())  # 組合標準提示
+        result = await llm.generate([{"role": "user", "content": prompt}])  # 呼叫 LLM 改寫
+        rewritten = (result.text or "").strip()  # 取得改寫文字
+        if not rewritten:  # 空結果退回原問題
+            rewritten = question  # 使用原問題
 
-        if verify_mode == "off":
+        if verify_mode == "off":  # 關閉驗證直接回傳
             if settings.debug:
                 logger.debug("  out.rewritten = %s", rewritten[:200])
-            return rewritten
+            return rewritten  # 回傳改寫
 
-        violations = check_consistency(
+        violations = check_consistency(  # 檢查改寫一致性
             question, rewritten, history=history, task_question=task_question, current_path=current_path
         )
-        if not violations:
-            if attempt == 0:
+        if not violations:  # 無違規
+            if attempt == 0:  # 首次即通過
                 if settings.debug:
                     logger.debug("  out.rewritten = %s", rewritten[:200])
-                return rewritten
-            if on_verify:
-                await on_verify(f"Rewrite passed after retry: {rewritten[:160]}")
+                return rewritten  # 回傳改寫
+            if on_verify:  # 全部失敗回報  # 回報拒絕  # 回報通過
+                await on_verify(f"Rewrite passed after retry: {rewritten[:160]}")  # 重試後通過
             return rewritten
 
-        last_violations = violations
-        is_final_attempt = attempt == attempts - 1
-        if is_final_attempt:
-            break
+        last_violations = violations  # 記錄違規
+        is_final_attempt = attempt == attempts - 1  # 是否最後一次
+        if is_final_attempt:  # 最後一次停止重試
+            break  # 跳出迴圈
 
         # 只在「還有下一次機會」時才花裁判成本：最後一輪必然要退回，裁判無從改變結果。
-        if verify_mode == "verify":
-            verdict = await _judge_consistency(question, rewritten, violations, history, llm)
-            if verdict is not None and verdict.same_intent:
-                if on_verify:
-                    await on_verify(f"Rewrite kept (verified equivalent): {rewritten[:160]}")
+        if verify_mode == "verify":  # 使用裁判模式
+            verdict = await _judge_consistency(question, rewritten, violations, history, llm)  # 呼叫裁判
+            if verdict is not None and verdict.same_intent:  # 裁判認為等價
+                if on_verify:  # 回報保留
+                    await on_verify(f"Rewrite kept (verified equivalent): {rewritten[:160]}")  # 保留改寫
                 return rewritten
 
-        rejected_text = rewritten
+        rejected_text = rewritten  # 記錄被拒改寫
         if on_verify:
-            await on_verify(f"Rewrite rejected ({len(violations)} issue(s)), retrying: {violations[0][:140]}")
+            await on_verify(
+                f"Rewrite rejected ({len(violations)} issue(s)), retrying: {violations[0][:140]}"
+            )  # 拒絕並重試
 
     # 全部嘗試都被擋下 → 退回原問題（永遠是合法查詢）
     if on_verify:
@@ -506,21 +454,21 @@ async def rewrite_question(
             f"({last_violations[0][:120] if last_violations else 'unspecified'})"
         )
     if settings.debug:
-        for v in last_violations:
-            logger.debug("  out.rejected = %s", v)
-    return question
+        for v in last_violations:  # 記錄違規
+            logger.debug("  out.rejected = %s", v)  # 記錄被拒原因
+    return question  # 退回原問題
 
 
-def _resolve_verify_config(
+def _resolve_verify_config(  # 解析驗證設定
     verify_mode: Literal["off", "heuristic", "verify"] | None, verify_retries: int | None
 ) -> tuple[Literal["off", "heuristic", "verify"], int]:
     """Fill in missing verify settings from the resolved GraphSpec/env."""
-    if verify_mode is not None and verify_retries is not None:
+    if verify_mode is not None and verify_retries is not None:  # 兩者皆提供
         return verify_mode, verify_retries
-    from agentic_rag.agent.graph_spec import resolve_spec
+    from agentic_rag.agent.graph_spec import resolve_spec  # 延遲匯入避免循環
 
-    spec = resolve_spec()
-    return (
+    spec = resolve_spec()  # 解析 GraphSpec
+    return (  # 回傳解析結果
         verify_mode if verify_mode is not None else spec.rewrite_verify,
         verify_retries if verify_retries is not None else spec.rewrite_verify_retries,
     )

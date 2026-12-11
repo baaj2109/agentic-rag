@@ -122,19 +122,9 @@ def test_chinese_topic_drift_is_caught():
 
 
 # === C4 known meaning swaps ===
-
-
-@pytest.mark.parametrize(
-    ("original", "rewritten", "swapped"),
-    [
-        ("which country holds the trophy", "which country hosted the tournament", "host"),
-        ("who is the mother of the first lady", "what is her maiden name", "maiden"),
-        ("who was the first lady", "who was the first woman", "woman"),
-    ],
-)
-def test_known_drift_pairs(original, rewritten, swapped):
-    violations = check_consistency(original, rewritten)
-    assert any(swapped in v for v in violations), violations
+# Removed: DRIFT_PAIRS/C4 was a benchmark-specific whitelist. Semantic drift is
+# now caught by C1/C2/C3/C5/C6 + the LLM judge (verify mode), without
+# per-question data.
 
 
 def test_history_term_may_replace_a_pronoun():

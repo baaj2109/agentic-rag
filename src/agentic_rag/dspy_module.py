@@ -19,28 +19,30 @@ def build_lm(temperature: float = 0.3, max_tokens: int = 4096) -> dspy.LM:
     Returns:
         dspy.LM: Configured language model instance.
     """
-    if settings.llm_provider == "ollama":
-        model = f"ollama/{settings.ollama_model}"
-        api_base = settings.ollama_base_url
-    elif settings.llm_provider == "openai":
-        model = settings.llm_model
-        api_base = "https://api.openai.com/v1"
-    elif settings.llm_provider == "gemini":
-        model = f"openai/{settings.gemini_model}"
-        api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    elif settings.llm_provider == "openrouter":
-        model = settings.llm_model
-        api_base = "https://openrouter.ai/api/v1"
-    elif settings.llm_provider == "nvidia":
-        model = settings.llm_model
-        api_base = "https://integrate.api.nvidia.com/v1"
-    elif settings.llm_provider == "opencode":
-        model = settings.llm_model
-        api_base = "https://opencode.ai/inference/openai/v1"
+    if settings.llm_provider == "ollama":  # Ollama 本地模型
+        model = f"ollama/{settings.ollama_model}"  # 組合 Ollama 模型名稱
+        api_base = settings.ollama_base_url  # Ollama API 基底 URL
+    elif settings.llm_provider == "openai":  # OpenAI 雲端模型
+        model = settings.llm_model  # OpenAI 模型名稱
+        api_base = "https://api.openai.com/v1"  # OpenAI API 基底 URL
+    elif settings.llm_provider == "gemini":  # Gemini 模型（OpenAI 相容介面）
+        model = f"openai/{settings.gemini_model}"  # 以 openai/ 前綴指定 Gemini 模型
+        api_base = "https://generativelanguage.googleapis.com/v1beta/openai/"  # Gemini OpenAI 相容端點
+    elif settings.llm_provider == "openrouter":  # OpenRouter 路由服務
+        model = settings.llm_model  # OpenRouter 模型名稱
+        api_base = "https://openrouter.ai/api/v1"  # OpenRouter API 基底 URL
+    elif settings.llm_provider == "nvidia":  # NVIDIA NIM 服務
+        model = settings.llm_model  # NVIDIA 模型名稱
+        api_base = "https://integrate.api.nvidia.com/v1"  # NVIDIA API 基底 URL
+    elif settings.llm_provider == "opencode":  # OpenCode 推論服務
+        model = settings.llm_model  # OpenCode 模型名稱
+        api_base = "https://opencode.ai/inference/openai/v1"  # OpenCode API 基底 URL
     else:
-        raise ValueError(f"Unsupported LLM provider for DSPy: {settings.llm_provider}")
+        raise ValueError(f"Unsupported LLM provider for DSPy: {settings.llm_provider}")  # 不支援的提供者則拋出錯誤
 
-    return dspy.LM(model=model, api_base=api_base, temperature=temperature, max_tokens=max_tokens)
+    return dspy.LM(
+        model=model, api_base=api_base, temperature=temperature, max_tokens=max_tokens
+    )  # 建立並回傳 DSPy 語言模型實例
 
 
 def build_reflect_lm() -> dspy.LM:
@@ -49,7 +51,7 @@ def build_reflect_lm() -> dspy.LM:
     Returns:
         dspy.LM: Low-temperature model for reflection tasks.
     """
-    return build_lm(temperature=0.0, max_tokens=200)
+    return build_lm(temperature=0.0, max_tokens=200)  # 以低溫度建立反射用語言模型
 
 
 class DSPyAgentCaller:
@@ -66,7 +68,7 @@ class DSPyAgentCaller:
         Args:
             lm: Optional DSPy language model instance. Defaults to settings-based LM.
         """
-        self.lm = lm or build_lm()
+        self.lm = lm or build_lm()  # 若未提供 LM，則依 settings 建立預設 LM
 
     async def call(self, messages: list[dict], tools: list[dict[str, Any]]) -> dict:
         """Invoke the DSPy LM and return a dict compatible with the LangGraph state.
@@ -112,12 +114,12 @@ class DSPyAgentCaller:
             for t in tools
             if t.get("function", {}).get("name") != "submit_answer"
         ]
-        tool_descriptions = "\n".join(tool_lines)
+        tool_descriptions = "\n".join(tool_lines)  # 將工具描述合併為字串
         # 產生工具呼叫格式範例，讓模型知道該怎麼寫出正確的 call
-        tool_examples = "\n".join(self._tool_example(t) for t in tools if t.get("function", {}))
+        tool_examples = "\n".join(self._tool_example(t) for t in tools if t.get("function", {}))  # 產生工具呼叫格式範例
 
-        system_msg = messages[0]["content"] if messages else ""
-        user_msg = messages[-1]["content"] if messages else ""
+        system_msg = messages[0]["content"] if messages else ""  # 取第一則訊息作為系統提示
+        user_msg = messages[-1]["content"] if messages else ""  # 取最後一則訊息作為使用者任務
 
         # 建構完整的 prompt：包含系統指令、工具清單、範例格式說明以及歷史對話
         prompt = (
@@ -164,11 +166,11 @@ class DSPyAgentCaller:
         Returns:
             str: Example usage string.
         """
-        fn = t.get("function", {})
-        name = fn.get("name", "")
-        props = fn.get("parameters", {}).get("properties", {})
-        args = ", ".join(f"{k}=..." for k in props)
-        return f"  {name}: {args}"
+        fn = t.get("function", {})  # 取得工具 function 定義
+        name = fn.get("name", "")  # 工具名稱
+        props = fn.get("parameters", {}).get("properties", {})  # 參數屬性
+        args = ", ".join(f"{k}=..." for k in props)  # 組合參數範例
+        return f"  {name}: {args}"  # 回傳範例使用字串
 
     @staticmethod
     def _try_parse_tool_call(text: str, tools: list[dict[str, Any]]) -> dict | None:
@@ -263,7 +265,7 @@ class DSPyReflector:
         Args:
             lm: Optional DSPy language model instance (recommends low temperature).
         """
-        self.lm = lm or build_reflect_lm()
+        self.lm = lm or build_reflect_lm()  # 若未提供 LM，則建立低溫度反射模型
 
     async def call(self, question: str, answer: str, chunks: str) -> tuple[bool, str]:
         """Evaluate whether the answer is sufficient.
@@ -276,7 +278,9 @@ class DSPyReflector:
         Returns:
             tuple[bool, str]: (is_sufficient, feedback_or_empty_string).
         """
-        prompt = self.PROMPT.format(question=question, answer=answer, chunks=chunks or "(none)")
+        prompt = self.PROMPT.format(
+            question=question, answer=answer, chunks=chunks or "(none)"
+        )  # 填入問題、答案與證據形成評估 prompt
 
         # 為了避免模型回傳空內容（在 local LLM 較常發生），設定最多重試 3 次
         for attempt in range(3):
@@ -287,7 +291,7 @@ class DSPyReflector:
 
             response = self.lm(prompt, temperature=0.0)
             content = response[0] if isinstance(response, list) else str(response)
-            content = (content or "").strip().upper()
+            content = (content or "").strip().upper()  # 去除空白並轉大寫，方便比對
 
             if not content:
                 continue
@@ -318,8 +322,8 @@ class DSPyCompilationPipeline:
         Args:
             lm: The language model used for bootstrapping and optimization.
         """
-        self.lm = lm or build_lm()
-        dspy.configure(lm=self.lm)
+        self.lm = lm or build_lm()  # 若未提供 LM，則依 settings 建立預設 LM
+        dspy.configure(lm=self.lm)  # 設定 DSPy 全域使用的語言模型
 
     def collect_training_data(self, log_file: str, output_file: str) -> list[dict]:
         """Read a JSONL log file and write it to a training file.
@@ -333,18 +337,18 @@ class DSPyCompilationPipeline:
         """
         import json
 
-        examples = []
-        with open(log_file) as f:
+        examples = []  # 收集所有訓練範例
+        with open(log_file) as f:  # 讀取 JSONL 日誌檔
             for line in f:
-                record = json.loads(line.strip())
-                examples.append(record)
+                record = json.loads(line.strip())  # 解析每一行 JSON 紀錄
+                examples.append(record)  # 加入範例清單
 
-        with open(output_file, "w") as f:
+        with open(output_file, "w") as f:  # 寫出訓練檔
             for ex in examples:
-                f.write(json.dumps(ex, ensure_ascii=False) + "\n")
+                f.write(json.dumps(ex, ensure_ascii=False) + "\n")  # 逐筆寫入 JSON
 
-        print(f"Collected {len(examples)} training examples → {output_file}")
-        return examples
+        print(f"Collected {len(examples)} training examples → {output_file}")  # 印出收集數量
+        return examples  # 回傳所有解析後的紀錄
 
     def compile_reflect(self, trainset: list[dict], valset: list[dict] | None = None) -> str:
         """Compile an optimised few-shot version of DSPyReflector.
@@ -356,18 +360,18 @@ class DSPyCompilationPipeline:
         Returns:
             str: The compiled optimised program.
         """
-        reflect = DSPyReflector(self.lm)
+        reflect = DSPyReflector(self.lm)  # 建立待編譯的反射器
 
-        def metric(example, prediction, trace=None):
+        def metric(example, prediction, trace=None):  # 評估指標：verdict 是否一致
             return 1.0 if prediction.verdict == example.verdict else 0.0
 
-        from dspy.teleprompt import BootstrapFewShot
+        from dspy.teleprompt import BootstrapFewShot  # 載入 BootstrapFewShot 最佳化器
 
-        optimizer = BootstrapFewShot(metric=metric, max_bootstrapped_demos=4, max_labeled_demos=8)
+        optimizer = BootstrapFewShot(metric=metric, max_bootstrapped_demos=4, max_labeled_demos=8)  # 設定最佳化器
 
-        optimized = optimizer.compile(reflect, trainset=trainset, valset=valset)
+        optimized = optimizer.compile(reflect, trainset=trainset, valset=valset)  # 編譯最佳化版本
 
-        return optimized
+        return optimized  # 回傳編譯後的程式
 
     def evaluate(self, testset: list[dict]) -> dict:
         """Evaluate the reflect pipeline accuracy on a held-out test set.
@@ -378,13 +382,13 @@ class DSPyCompilationPipeline:
         Returns:
             dict: Accuracy metrics (accuracy, correct, total).
         """
-        correct = 0
-        total = len(testset)
-        reflect = DSPyReflector(self.lm)
-        for ex in testset:
-            is_sufficient, _ = reflect.call(ex["question"], ex["answer"], ex.get("chunks", ""))
-            if is_sufficient == (ex.get("expected_verdict") == "SUFFICIENT"):
-                correct += 1
+        correct = 0  # 答對計數
+        total = len(testset)  # 測試集總數
+        reflect = DSPyReflector(self.lm)  # 建立反射器
+        for ex in testset:  # 逐一評估
+            is_sufficient, _ = reflect.call(ex["question"], ex["answer"], ex.get("chunks", ""))  # 執行反射評估
+            if is_sufficient == (ex.get("expected_verdict") == "SUFFICIENT"):  # 與預期 verdict 比對
+                correct += 1  # 答對則計數加一
 
-        accuracy = correct / total if total > 0 else 0.0
-        return {"accuracy": accuracy, "correct": correct, "total": total}
+        accuracy = correct / total if total > 0 else 0.0  # 計算準確率
+        return {"accuracy": accuracy, "correct": correct, "total": total}  # 回傳指標

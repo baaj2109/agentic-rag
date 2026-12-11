@@ -49,59 +49,59 @@ async def decompose(
     from agentic_rag.agent.sub_agent import SubAgent
 
     if spec is None:
-        spec = resolve_spec()
+        spec = resolve_spec()  # 解析執行規格（步數上限等）
     if max_steps is None:
-        max_steps = spec.sub_agent_max_steps
+        max_steps = spec.sub_agent_max_steps  # 預設子代理最大步數
 
-    parsed: list[str] = []
+    parsed: list[str] = []  # 解析後的子問題清單
 
-    stripped = questions.strip()
+    stripped = questions.strip()  # 去除前後空白
 
-    if stripped.startswith("["):
+    if stripped.startswith("["):  # 嘗試將 JSON 陣列解析為子問題
         try:
-            parsed = json.loads(stripped)
+            parsed = json.loads(stripped)  # 解析 JSON 陣列
         except json.JSONDecodeError:
             pass
 
-    if not parsed:
+    if not parsed:  # 若非 JSON，則按行解析子問題
         for line in stripped.split("\n"):
             line = line.strip().strip("-*").strip()
             if line and not line.startswith("#"):
                 parsed.append(line)
 
-    if not parsed:
+    if not parsed:  # 無有效子問題時直接回傳空結果
         return DecomposeOutput(results=[])
 
-    results: list[SubResult] = []
-    remaining = list(parsed)
+    results: list[SubResult] = []  # 各子問題的回答結果
+    remaining = list(parsed)  # 剩餘待處理的子問題（含佔位符替換）
 
-    for i in range(len(parsed)):
-        if i >= len(remaining):
+    for i in range(len(parsed)):  # 逐題由子代理回答
+        if i >= len(remaining):  # 剩餘問題已處理完則停止
             break
-        sub_q = remaining[i]
+        sub_q = remaining[i]  # 取出當前子問題
 
         agent = SubAgent(
             file_search_path=file_search_path, on_status=on_status, allow_web_search=allow_web_search, spec=spec
-        )
+        )  # 建立子代理
         # 佔位符填不進去（上一題沒抽到值）→ 把已確認的事實一併給 sub-agent，
         # 讓它自己從已知線索補完，而不是拿著「in ?」去送死。
         answer = await agent.run(
             sub_q, max_steps=max_steps, known_facts=_known_facts(results) if _has_unfilled_placeholder(sub_q) else ""
-        )
-        results.append(SubResult(question=sub_q, answer=answer))
+        )  # 執行子代理取得答案
+        results.append(SubResult(question=sub_q, answer=answer))  # 記錄本題結果
 
         # Fill placeholders in remaining questions from the answer just obtained
-        for j in range(i + 1, len(remaining)):
-            remaining[j] = _fill_placeholders(remaining[j], answer)
+        for j in range(i + 1, len(remaining)):  # 用剛得到的答案填入後續問題的佔位符
+            remaining[j] = _fill_placeholders(remaining[j], answer)  # 替換 [year] 等佔位符
 
     if on_status:
         # 問題/答案來自 LLM，可能含 [bracket] 等 rich markup，必須 escape 後才送進 UI
         from rich.markup import escape
 
-        summary = "\n\n".join(
+        summary = "\n\n".join(  # 組合各子問題與答案
             f"Sub {i + 1}: {escape(r.question)}\n  → {escape(r.answer)}" for i, r in enumerate(results)
         )
-        await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")
+        await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")  # 送出完成摘要
 
     return DecomposeOutput(results=results)
 
@@ -112,15 +112,17 @@ def _has_unfilled_placeholder(text: str) -> bool:
     Catches the supported ``[year]``/``[team]``/``[title]`` markers as well as
     the broken form the planner sometimes emits (``in ?``).
     """
-    return bool(re.search(r"\[(year|team|title)\]", text, re.IGNORECASE)) or bool(
-        re.search(r"\b(?:in|during|at|of)\s+(?:the\s+)?\?", text, re.IGNORECASE)
+    return bool(re.search(r"\[(year|team|title)\]", text, re.IGNORECASE)) or bool(  # 檢查顯式佔位符
+        re.search(r"\b(?:in|during|at|of)\s+(?:the\s+)?\?", text, re.IGNORECASE)  # 或 "in ?" 形式
     )
 
 
 def _known_facts(results: list[SubResult]) -> str:
     """Render earlier sub-answers as context for a later sub-agent."""
-    lines = [f"- {r.question} → {r.answer}" for r in results if r.answer and not r.answer.startswith("(")]
-    return "\n".join(lines)
+    lines = [
+        f"- {r.question} → {r.answer}" for r in results if r.answer and not r.answer.startswith("(")
+    ]  # 整理先前答案為上下文
+    return "\n".join(lines)  # 以換行串接成文字
 
 
 def _fill_placeholders(text: str, answer: str) -> str:
@@ -132,16 +134,16 @@ def _fill_placeholders(text: str, answer: str) -> str:
       - Broken placeholders: "in ?", "in the ?", "during ?" → year
     """
     # Detect broken/missing year placeholder: "in ?", "in the ?", "during ?"
-    has_year_placeholder = (
+    has_year_placeholder = (  # 判斷是否含年份佔位符
         "[" in text
         or "year" in text.lower()
         or re.search(r"\bin\s+(?:the\s+)?\?\s*$", text)
         or re.search(r"\bduring\s+(?:the\s+)?\?\s*$", text)
     )
-    if not has_year_placeholder:
+    if not has_year_placeholder:  # 無年份佔位符則不處理
         return text
-    year = _extract_year(answer)
-    if year:
+    year = _extract_year(answer)  # 從答案中提取年份
+    if year:  # 若成功提取，替換各形式佔位符
         text = text.replace("[year]", year)
         text = text.replace("[Year]", year)
         text = text.replace("[YEAR]", year)
@@ -151,23 +153,23 @@ def _fill_placeholders(text: str, answer: str) -> str:
         # Fix broken placeholders: "in ?" → "in 2021?"
         text = re.sub(r"\bin\s+(the\s+)?\?(?=\s*$)", f"in \\g<1>{year}?", text)
         text = re.sub(r"\bduring\s+(the\s+)?\?(?=\s*$)", f"in \\g<1>{year}?", text)
-    team = _extract_team(answer)
+    team = _extract_team(answer)  # 從答案中提取隊伍名稱
     if team:
-        text = text.replace("[team]", team)
+        text = text.replace("[team]", team)  # 替換隊伍佔位符
         text = text.replace("[Team]", team)
-    title = _extract_entity(answer)
+    title = _extract_entity(answer)  # 從答案中提取實體名稱
     if title:
-        text = text.replace("[title]", title)
+        text = text.replace("[title]", title)  # 替換標題佔位符
         text = text.replace("[Title]", title)
     return text
 
 
 def _extract_year(text: str) -> str | None:
     """Extract the most relevant year from a string."""
-    all_years = re.findall(r"(\d{4})", text)
-    if not all_years:
+    all_years = re.findall(r"(\d{4})", text)  # 找出所有四位數年份
+    if not all_years:  # 若無年份則回傳 None
         return None
-    return all_years[-1]
+    return all_years[-1]  # 取最後一個年份作為最相關值
 
 
 def _extract_team(text: str) -> str | None:

@@ -78,6 +78,7 @@ class GenerateOutput(dict):
         """
         message: dict[str, Any] = {"role": "assistant", "content": self._text or None}
         if self._tool_calls:
+            # 將工具呼叫轉為 OpenAI Chat Completions 格式
             message["tool_calls"] = [
                 {
                     "id": tc.id,
@@ -117,6 +118,7 @@ class LLMClient:
 
     def __init__(self):
         """Initialize the LLM client using settings-defined provider and model."""
+        # 讀取設定中的 LLM 提供者
         self.provider = settings.llm_provider
         if self.provider == "ollama":
             self.model = settings.ollama_model
@@ -126,7 +128,9 @@ class LLMClient:
             self.model = settings.opencode_model or settings.llm_model
         else:
             self.model = settings.llm_model
+        # 建立對應的 API 客戶端
         self._client = self._build_client()
+        # 取得追蹤器實例
         self._tracer = get_tracer()
 
     def _build_client(self):
@@ -136,32 +140,39 @@ class LLMClient:
             OpenAI | AsyncAnthropic: Provider client
         """
         _debug_log(f"Using LLM provider: {self.provider}")
+        # OpenAI 提供者
         if self.provider == "openai":
             key = settings.openai_api_key
             _debug_log(f"OpenAI API key: ...{key[-4:]}" if key else "OpenAI API key: (not set)")
             return OpenAI(api_key=key)
+        # Anthropic 提供者
         if self.provider == "anthropic":
             from anthropic import AsyncAnthropic
 
             key = settings.anthropic_api_key
             _debug_log(f"Anthropic API key: ...{key[-4:]}" if key else "Anthropic API key: (not set)")
             return AsyncAnthropic(api_key=key)
+        # Ollama 本機模型（相容 OpenAI API）
         if self.provider == "ollama":
             # Ollama 提供相容 OpenAI 的 API 端點
             _debug_log("Ollama API key: ollama")
             return OpenAI(base_url=f"{settings.ollama_base_url}/v1", api_key="ollama")
+        # OpenRouter 聚合提供者
         if self.provider == "openrouter":
             key = settings.openrouter_api_key
             _debug_log(f"OpenRouter API key: ...{key[-4:]}" if key else "OpenRouter API key: (not set)")
             return OpenAI(api_key=key, base_url="https://openrouter.ai/api/v1")
+        # Google Gemini 提供者
         if self.provider == "gemini":
             key = settings.gemini_api_key
             _debug_log(f"Gemini API key: ...{key[-4:]}" if key else "Gemini API key: (not set)")
             return OpenAI(api_key=key, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
+        # NVIDIA 提供者
         if self.provider == "nvidia":
             key = settings.nvidia_api_key
             _debug_log(f"NVidia API key: ...{key[-4:]}" if key else "NVidia API key: (not set)")
             return OpenAI(api_key=key, base_url="https://integrate.api.nvidia.com/v1")
+        # OpenCode 提供者
         if self.provider == "opencode":
             key = settings.opencode_api_key
             _debug_log(f"OpenCode API key: ...{key[-4:]}" if key else "OpenCode API key: (not set)")
@@ -196,6 +207,7 @@ class LLMClient:
             GenerateOutput with text, tool_calls, and usage.
         """
         trace = self._tracer.start_trace("llm_call", input=messages, metadata={"provider": self.provider})
+        # 啟動 Langfuse 追蹤的 generation 節點
         gen = (
             trace.start_generation(
                 name="chat_completion",
@@ -216,6 +228,7 @@ class LLMClient:
 
             usage = None
             if self.provider == "ollama":
+                # Ollama 需關閉思考模式
                 extra = dict(kwargs.get("extra_body") or {})
                 extra["think"] = False
                 kwargs["extra_body"] = extra
@@ -223,11 +236,13 @@ class LLMClient:
             if self.provider == "anthropic":
                 out, usage = await self._generate_anthropic(**kwargs)
             else:
+                # 呼叫 OpenAI 相容 API
                 resp = await self._client.chat.completions.create(**kwargs)
                 msg = resp.choices[0].message
 
                 text = msg.content or ""
                 if not text:
+                    # 若無 content，嘗試讀取 reasoning 欄位
                     for attr in ("reasoning", "reasoning_content"):
                         val = getattr(msg, attr, None)
                         if val:
@@ -236,6 +251,7 @@ class LLMClient:
 
                 tool_calls = []
                 if msg.tool_calls:
+                    # 解析工具呼叫
                     tool_calls = [
                         ToolCall(id=tc.id, name=tc.function.name, arguments=tc.function.arguments)
                         for tc in msg.tool_calls
@@ -284,7 +300,7 @@ class LLMClient:
         """
         trace = self._tracer.start_trace("llm_call_structured", input=messages, metadata={"provider": self.provider})
 
-        # Try responses.parse() for OpenAI
+        # 嘗試使用 OpenAI 原生 structured output
         if self.provider == "openai":
             try:
                 response = await self._client.responses.parse(
@@ -301,7 +317,7 @@ class LLMClient:
             except Exception as e:
                 _debug_log(f"responses.parse() failed, falling back to tool calling: {e}")
 
-        # Tool calling fallback for Ollama and other providers
+        # 工具呼叫後備方案（Ollama 與其他提供者）
         try:
             tool_name = "submit_result"
             tool_def = {
@@ -327,7 +343,7 @@ class LLMClient:
             tool_calls = out.tool_calls
 
             if tool_calls:
-                # Extract arguments from the forced tool call
+                # 從強制的工具呼叫中取出參數
                 tc = tool_calls[0]
                 arguments_raw = tc.arguments if isinstance(tc.arguments, str) else json.dumps(tc.arguments)
                 parsed = schema.model_validate_json(arguments_raw)
@@ -413,6 +429,7 @@ class LLMClient:
                         "function": {"name": tc["name"], "arguments": json.dumps(tc["arguments"])},
                     }
                 )
+                # 移除已解析的 JSON 區塊
                 cleaned_content = content.replace(json_str, "").strip()
             except Exception as e:
                 _debug_log(f"Failed to parse tool call JSON: {e}")
@@ -445,8 +462,7 @@ class LLMClient:
         if not content:
             return None
 
-        # Candidate JSON blobs: fenced ```json ... ``` blocks, then any {...} object
-        # (balanced-brace extraction so nested objects like "args": {...} are kept).
+        # 候選 JSON 區塊：程式碼區塊與平衡括號抽取
         candidates: list[str] = []
         for fence in re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.DOTALL):
             candidates.append(fence)
@@ -466,7 +482,7 @@ class LLMClient:
             return out
 
         candidates.extend(_balanced(content))
-        # Also try the whole content (in case it is pure JSON).
+        # 若內容本身就是純 JSON，也加入候選
         candidates.append(content.strip())
 
         for blob in candidates:
@@ -480,7 +496,7 @@ class LLMClient:
             if not isinstance(data, dict):
                 continue
 
-            # Legacy tool_call shape -> normalize to a step action.
+            # 舊版 tool_call 形狀 -> 轉為 step 動作
             if "tool_call" in data and isinstance(data["tool_call"], dict):
                 tc = data["tool_call"]
                 return {
@@ -493,7 +509,7 @@ class LLMClient:
                     "rationale": None,
                 }
 
-            # Require at least one action signal to avoid matching unrelated JSON.
+            # 至少需要一個動作訊號，避免誤配不相關 JSON
             if "stage" not in data and "tool" not in data and "answer" not in data:
                 continue
 
@@ -557,6 +573,7 @@ class LLMClient:
         if tools:
             create_kwargs["tools"] = tools
 
+        # 呼叫 Anthropic Messages API
         resp = await self._client.messages.create(**create_kwargs)
         text = resp.content[0].text if resp.content else ""
         usage = {
@@ -572,6 +589,7 @@ class EmbeddingClient:
 
     def __init__(self):
         """Initialize the embedding client using settings-defined provider and model."""
+        # 讀取設定中的嵌入提供者與模型
         self.provider = settings.embedding_provider
         self.model = settings.embedding_model
         self._client = self._build_client()
@@ -583,13 +601,16 @@ class EmbeddingClient:
         Returns:
             OpenAI | AsyncAnthropic: Provider client
         """
+        # OpenAI / Ollama 嵌入端點
         if self.provider in ("openai", "ollama"):
             base = f"{settings.ollama_base_url}/v1" if self.provider == "ollama" else "https://api.openai.com/v1"
             key = settings.openai_api_key if self.provider == "openai" else "ollama"
             return OpenAI(base_url=base, api_key=key)
+        # OpenCode 嵌入端點
         if self.provider in ["opencode"]:
             key = settings.opencode_api_key
             return OpenAI(base_url="https://opencode.ai/inference/go/openai/v1", api_key=key)
+        # 本機 sentence-transformers 模型
         if self.provider == "local":
             return None
         raise ValueError(f"Unsupported embedding provider: {self.provider}")
@@ -606,6 +627,7 @@ class EmbeddingClient:
         """
         start = time.time()
         if self.provider == "local":
+            # 使用本機模型嵌入
             vectors = await self._embed_local(texts)
         else:
             # OpenAI / Ollama 走 API 嵌入
@@ -639,6 +661,7 @@ class EmbeddingClient:
         """
         from sentence_transformers import SentenceTransformer
 
+        # 載入並快取模型
         return SentenceTransformer(model_name)
 
     async def _embed_local(self, texts: list[str]) -> list[list[float]]:
@@ -651,5 +674,6 @@ class EmbeddingClient:
             list of float vectors.
         """
         model = self._get_local_model(self.model)
+        # 本機編碼並轉為 list
         embeddings = model.encode(texts, show_progress_bar=False)
         return embeddings.tolist()

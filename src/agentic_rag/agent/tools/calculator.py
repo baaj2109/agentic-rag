@@ -55,9 +55,9 @@ async def calculator(expression: str) -> str:
     if len(expression) > 500:
         return "Error: Expression too long (max 500 chars)."
 
-    safe_expr = expression.replace("^", "**")
+    safe_expr = expression.replace("^", "**")  # 將常見的 ^ 運算子轉為 Python 的 ** 指數運算子
 
-    allowed_funcs = {
+    allowed_funcs = {  # 允許使用的函數白名單
         "abs": abs,
         "round": round,
         "min": min,
@@ -71,7 +71,7 @@ async def calculator(expression: str) -> str:
         "log10": math.log10,
         "exp": math.exp,
     }
-    allowed_names = {"pi": math.pi, "e": math.e}
+    allowed_names = {"pi": math.pi, "e": math.e}  # 允許使用的數學常數
 
     try:
         # 1. 解析為 AST
