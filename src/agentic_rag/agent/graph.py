@@ -21,8 +21,8 @@ from agentic_rag.agent.rewrite import looks_like_followup, rewrite_question
 from agentic_rag.agent.tools import ToolRegistry, DecomposeOutput
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
-from agentic_rag.models.schemas import AgentState
-from agentic_rag.storage.vector_store import VectorStore
+from agentic_rag.models.schemas import AgentState, Chunk
+from agentic_rag.storage.vector_store import NullVectorStore, VectorStore
 from agentic_rag.text_utils import STOPWORDS, cjk_chars, content_words
 from agentic_rag.tracing import get_tracer
 
@@ -66,10 +66,11 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         on_status: Callable[[str], Awaitable[None]] | None = None,
         on_rewrite: Callable[[str], Awaitable[None]] | None = None,
         spec: GraphSpec | dict | None = None,
+        store: VectorStore | NullVectorStore | None = None,
     ):
         # 初始化向量儲存、LLM 客戶端和工具註冊表
         self.spec = resolve_spec(spec)
-        self.store = VectorStore()
+        self.store = store if store is not None else VectorStore()
         self.llm = LLMClient()
         self.on_status = on_status
         self.tools = ToolRegistry(vector_store=self.store, on_status=on_status)
@@ -967,10 +968,22 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             allow_web_search=state.allow_web_search,
             max_steps=self.spec.sub_agent_max_steps,
             spec=self.spec,
+            candidate_files=list(state.candidate_files or []),
         )
         self._debug_log(
             "auto_decompose_result", {"sub_questions": sub_questions}, {"result": decompose_result.model_dump()}
         )
+        evidence_chunks: list[Chunk] = []
+        for si, sub in enumerate(decompose_result.results):
+            for ei, ev in enumerate(getattr(sub, "evidence", []) or []):
+                evidence_chunks.append(
+                    Chunk(
+                        id=f"sub:{si}:{ei}",
+                        content=ev,
+                        metadata={"tool": "sub_agent", "question": sub.question},
+                        document_id=sub.question,
+                    )
+                )
         new_index = state.plan_index
         for step in state.plan[state.plan_index :]:
             if not re.match(r"[-*\d]*\.?\s*[Ss]ub-question\s+\d+\s*:", step.strip()):
@@ -996,6 +1009,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 "awaiting_verification": True,
                 "plan_index": new_index,
                 "remaining_steps": state.remaining_steps - 1,
+                "retrieved_chunks": list(state.retrieved_chunks or []) + evidence_chunks,
             },
         )
 
@@ -1248,6 +1262,16 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
 
     @staticmethod
     def _build_tool_status(name: str, arguments: dict) -> str:
+        """
+        Build a status message for a tool call.
+
+        Args:
+            name: Tool name
+            arguments: Tool arguments
+
+        Returns:
+            Status message
+        """
         LABELS = {
             "retrieve": "Searching knowledge base",
             "file_search": "Searching files",

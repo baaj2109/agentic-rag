@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from agentic_rag.agent.tools.response import tool_text
-from agentic_rag.models.schemas import AgentState
+from agentic_rag.models.schemas import AgentState, Chunk
 
 
 class ExecutorMixin:
@@ -153,6 +153,7 @@ class ExecutorMixin:
                 arguments["allow_web_search"] = state.allow_web_search
                 arguments["spec"] = self.spec
                 arguments["max_steps"] = self.spec.sub_agent_max_steps
+                arguments["candidate_files"] = list(state.candidate_files or [])
 
             # submit_answer 是特殊工具：先設定答案，但不直接結束——
             # 必須經 reflect 驗證（correctness / 是否立基工具內容）才真正完成。
@@ -413,6 +414,17 @@ class ExecutorMixin:
                 for chunk in self._chunks_from_output(output):
                     if chunk not in updated_chunks:
                         updated_chunks.append(chunk)  # 去重加入
+            # file_search/read_file/read_table 也是 grounding evidence；
+            # 不收進來的話 reflect 會誤以為「沒有檢索過」而直接放行答案。
+            if name in {"file_search", "read_file", "read_table"} and output and not output.startswith("Error"):
+                evidence = Chunk(
+                    id=f"{name}:{tc.get('id', '')}",
+                    content=output[:4000],
+                    metadata={"tool": name, "arguments": arguments},
+                    document_id=str(arguments.get("path") or arguments.get("pattern") or ""),
+                )
+                if evidence not in updated_chunks:
+                    updated_chunks.append(evidence)
         return self._build_state_update(
             state,
             {

@@ -54,15 +54,26 @@ class GenerateOutput(dict):
 
     @tool_calls.setter
     def tool_calls(self, value: list[ToolCall]):
+        """Set the tool calls list.
+
+        Args:
+            value: List of ToolCall objects
+        """
         self._tool_calls = value
         super().__setitem__("tool_calls", value)
 
     @property
     def usage(self) -> dict | None:
+        """Get the usage dict."""
         return self._usage
 
     @usage.setter
     def usage(self, value: dict | None):
+        """Set the usage dict.
+
+        Args:
+            value: Token usage dict
+        """
         self._usage = value
         super().__setitem__("usage", value)
 

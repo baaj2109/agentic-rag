@@ -437,6 +437,13 @@ def eval_tsv(
     limit: int = typer.Option(0, "--limit", "-n", help="Limit number of queries to run"),
     max_steps: int = typer.Option(30, "--max-steps", help="Max agent iterations per query"),
     output: str | None = typer.Option(None, "--output", "-o", help="Output JSON report path"),
+    workers: int = typer.Option(4, "--workers", "-w", help="Concurrent eval workers (each runs its own agent graph)"),
+    disable_node: str = typer.Option(
+        "", "--disable-node", help="Comma-separated graph nodes to bypass (e.g. auto_decompose,reflect)"
+    ),
+    disable_tool: str = typer.Option(
+        "", "--disable-tool", help="Comma-separated tools to disable (e.g. decompose,read_table)"
+    ),
 ):
     """Run agent evaluation on a TSV question list."""
 
@@ -451,7 +458,16 @@ def eval_tsv(
     async def _run():
         from agentic_rag.eval.tsv_adapter import run_tsv_eval
 
-        await run_tsv_eval(file, limit=limit, max_steps=max_steps, output=output, verbose=True)  # 執行 TSV 評測
+        await run_tsv_eval(
+            file,
+            limit=limit,
+            max_steps=max_steps,
+            output=output,
+            verbose=True,
+            workers=workers,
+            disable_nodes=disable_node,
+            disable_tools=disable_tool,
+        )  # 執行 TSV 評測
 
     asyncio.run(_run())
 

@@ -198,6 +198,9 @@ class TUI(App):
     # ── 初始設定 ──────────────────────────────────────────────────
 
     def on_mount(self) -> None:
+        """
+        Called when the app is mounted.
+        """
         self.title = "Ragout"  # 設定視窗標題
         # self.sub_title="Vurbo.AI"
         # 顯示歡迎訊息與 vector store 狀態

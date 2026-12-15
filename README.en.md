@@ -52,9 +52,9 @@ Test dataset: [google/frames-benchmark](https://huggingface.co/datasets/google/f
 | Metric | Value |
 |--------|-------|
 | Model | OpenCode Go `mimo-v2.6-flash` |
-| Avg accuracy | 62.0% |
-| Avg latency | 227.7 s |
-| Avg iterations | 8.0 |
+| Avg accuracy | 82.0% |
+| Avg latency | 289.9 s |
+| Avg iterations | 9.5 |
 
 > Command: `uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 50`
 

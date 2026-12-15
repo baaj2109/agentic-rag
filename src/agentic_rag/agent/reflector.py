@@ -7,6 +7,17 @@ from agentic_rag.agent.prompts import REFLECT_PROMPT
 from agentic_rag.config import settings
 from agentic_rag.models.schemas import AgentState
 
+_UNCERTAIN_ANSWER_RE = re.compile(
+    r"\b("
+    r"not confirmed|cannot be determined|can not be determined|could not be determined|"
+    r"unable to determine|not enough information|insufficient information|"
+    r"no relevant (?:documents|information|results)|"
+    r"(?:was|were|is|are)?\s*not found|could not find|cannot find|can not find|"
+    r"i (?:don't|do not) know|don't know|does not appear|no evidence"
+    r")\b",
+    re.IGNORECASE,
+)
+
 
 def _parse_reflect_json(content: str) -> dict | None:
     """Try to extract a JSON object from LLM reflect output.
@@ -273,7 +284,48 @@ class ReflectorMixin:
             or "切換" in (question or "")
             or "switch" in (question or "").lower()
         )
-        if _is_path_switch or (not state.retrieved_chunks and state.auto_decompose_count == 0):
+        if _is_path_switch:
+            return self._build_state_update(
+                state,
+                {
+                    "answer": candidate_answer,
+                    "finished": True,
+                    "reflect_failures": state.reflect_failures,
+                    "remaining_steps": state.remaining_steps,
+                },
+            )
+        # 明確說「沒找到/無法確定」的答案不該直接放行——尤其 auto_decompose 的
+        # combine 可能在 SubAgent 已找到線索時仍輸出 not confirmed；退回 agent
+        # 讓它用本地檔案把缺的那一環補完。reflect_failures>=2 的 best-effort
+        # 分支在上面已先處理，所以不會無限重試。
+        if _UNCERTAIN_ANSWER_RE.search(candidate_answer or ""):
+            feedback = (
+                "The answer says the fact was not found or cannot be determined. "
+                "Search the provided local files for concrete evidence, then "
+                "submit_answer with the specific value/name/date."
+            )
+            new_messages = list(state.messages)
+            new_messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"[Self-Reflection Review]\n"
+                        f"The answer was rejected because: {feedback}\n\n"
+                        f"Please search for more specific information to improve the answer, "
+                        f"then call submit_answer again with a corrected version."
+                    ),
+                }
+            )
+            return {
+                "messages": new_messages,
+                "answer": "",
+                "finished": False,
+                "awaiting_verification": False,
+                "reflect_failures": state.reflect_failures + 1,
+                "remaining_steps": state.remaining_steps - 1,
+                "file_search_path": state.file_search_path,
+            }
+        if not state.retrieved_chunks and state.auto_decompose_count == 0:
             return self._build_state_update(
                 state,
                 {
@@ -284,7 +336,7 @@ class ReflectorMixin:
                 },
             )
         # 整理最近檢索到的知識庫片段作為反思的參考依據
-        chunks_text = "\n\n".join(f"[{i + 1}] {c.content[:600]}" for i, c in enumerate(state.retrieved_chunks[-8:]))
+        chunks_text = "\n\n".join(f"[{i + 1}] {c.content[:800]}" for i, c in enumerate(state.retrieved_chunks[-12:]))
 
         reflect_span = None
         if settings.dspy_enabled:

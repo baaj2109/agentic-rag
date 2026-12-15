@@ -193,8 +193,8 @@ SENTENCE_LEADERS = {
 # 太短的 token 多半是雜訊（「is」「a」「的」之類已由 STOPWORDS 處理，這裡再擋一層殘留）
 MIN_WORD_LEN = 4
 
-# 拉丁字母詞彙（含撇號形式，如 don't）
-_WORD_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+# 拉丁字母詞彙（含撇號形式，如 don't；支援常見重音拉丁字母，如 Brontë/Lützen）
+_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-zÀ-ÖØ-öø-ÿ]+)?")
 # 年份：1xxx 或 20xx
 _YEAR_RE = re.compile(r"\b(?:1[0-9]{3}|20[0-9]{2})\b")
 # 獨立數字（可含千分位逗號與小數點）
@@ -203,8 +203,8 @@ _NUMBER_RE = re.compile(r"\b\d[\d,.]*\b")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 # 連續 CJK 字元區塊
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
-# 大寫開頭的專有名詞候選
-_PROPER_RE = re.compile(r"\b[A-Z][A-Za-z'](?:[A-Za-z'&-]*)")
+# 大寫開頭的專有名詞候選（含重音拉丁字母）
+_PROPER_RE = re.compile(r"\b[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'&-]*")
 # 月份名稱與縮寫（不分大小寫）
 _MONTH_RE = re.compile(
     r"\b(january|february|march|april|may|june|july|august|september|october|november|december"
@@ -276,8 +276,9 @@ def proper_nouns(text: str) -> list[str]:
     for i, m in enumerate(_PROPER_RE.finditer(text or "")):
         word = m.group(0)
         lower = word.lower()
-        # 過濾停用詞與句首功能／疑問詞，避免把一般詞當專有名詞
-        if lower in STOPWORDS or lower in SENTENCE_LEADERS:
+        # 過濾停用詞與句首功能／疑問詞，避免把一般詞當專有名詞；
+        # 單字母（如代名詞 I）也不是可用的檔名線索。
+        if len(lower) < 2 or lower in STOPWORDS or lower in SENTENCE_LEADERS:
             continue
         # 句首且是疑問／功能詞 → 排除；句首但不是 leader（如 "Chelsea won"）→ 保留
         if i == 0 and m.start() == 0 and lower in SENTENCE_LEADERS:

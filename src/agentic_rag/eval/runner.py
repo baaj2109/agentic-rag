@@ -28,7 +28,14 @@ def load_benchmark(path: str | Path) -> list[BenchmarkItem]:
 
 
 def _load_single(path: Path) -> list[BenchmarkItem]:
-    """Parse one JSONL file into a list of BenchmarkItem objects."""
+    """Parse one JSONL file into a list of BenchmarkItem objects.
+
+    Args:
+        path: Path to JSONL file
+
+    Returns:
+        List of BenchmarkItem objects
+    """
     items = []  # 儲存解析項目
     with open(path) as f:
         # 逐行讀取 JSON，跳過空白行
@@ -90,7 +97,7 @@ async def run_single(
         finished=state.finished,
         tool_calls=tool_calls,
         reflect_failures=state.reflect_failures,
-        total_iterations=max(0, 30 - state.remaining_steps),  # consumed steps
+        total_iterations=max(0, state.max_steps - state.remaining_steps),  # consumed steps
         latency_ms=elapsed,
         expected_tools=item.expected_tools,
         expected_answer_contains=item.expected_answer_contains,

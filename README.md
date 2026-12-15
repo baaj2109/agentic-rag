@@ -52,9 +52,9 @@
 | 指標 | 數值 |
 |------|------|
 | 使用模型 | OpenCode Go `mimo-v2.6-flash` |
-| 平均準確率 | 62.0% |
-| 平均延遲 | 227.7 s |
-| 平均迭代數 | 8.0 |
+| 平均準確率 | 82.0% |
+| 平均延遲 | 289.9 s |
+| 平均迭代數 | 9.5 |
 
 > 評測命令：`uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 50`
 

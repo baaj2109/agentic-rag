@@ -313,6 +313,16 @@ async def _judge_consistency(  # 以 LLM 裁判啟發式違規
     no extra call. The judge's job is to *rescue* false positives (e.g.
     ``trophy -> championship`` tripping the coverage ratio), not to find drift
     the heuristics missed.
+
+    Args:
+        question: Original question
+        rewritten: Rewritten question
+        violations: List of heuristic violations
+        history: Conversation history
+        llm: LLM client
+
+    Returns:
+        Rewrite verdict or None if judge fails
     """
     try:  # 呼叫 LLM 進行語意裁判
         verdict = await llm.generate_structured(  # 取得結構化裁決
@@ -462,7 +472,15 @@ async def rewrite_question(  # 重新撰寫問題並驗證
 def _resolve_verify_config(  # 解析驗證設定
     verify_mode: Literal["off", "heuristic", "verify"] | None, verify_retries: int | None
 ) -> tuple[Literal["off", "heuristic", "verify"], int]:
-    """Fill in missing verify settings from the resolved GraphSpec/env."""
+    """Fill in missing verify settings from the resolved GraphSpec/env.
+
+    Args:
+        verify_mode: Verification mode
+        verify_retries: Number of retries
+
+    Returns:
+        Tuple of (verify_mode, verify_retries)
+    """
     if verify_mode is not None and verify_retries is not None:  # 兩者皆提供
         return verify_mode, verify_retries
     from agentic_rag.agent.graph_spec import resolve_spec  # 延遲匯入避免循環

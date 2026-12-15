@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from typing import Any
@@ -210,10 +211,8 @@ class DSPyAgentCaller:
             parsed_args: dict[str, Any] = {}
 
             # 策略 1：嘗試 JSON 解析（支援模型產出標準 JSON 參數格式的情況）
-            try:
+            with contextlib.suppress(json.JSONDecodeError):
                 parsed_args = json.loads(raw_args)
-            except json.JSONDecodeError:
-                pass
 
             # 策略 2：如果 JSON 解析失敗，嘗試解析 "key=value" 格式
             if not parsed_args and first_key:

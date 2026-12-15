@@ -21,7 +21,7 @@ from agentic_rag.agent.tools import (
 from agentic_rag.agent.tools import file_search as _file_search
 from agentic_rag.agent.tools import retrieve as _retrieve
 from agentic_rag.llm.client import EmbeddingClient
-from agentic_rag.storage.vector_store import VectorStore
+from agentic_rag.storage.vector_store import NullVectorStore, VectorStore
 
 
 class ToolRegistry:
@@ -31,15 +31,16 @@ class ToolRegistry:
     function definitions for the LLM.
     """
 
-    def __init__(self, vector_store: VectorStore | None = None, on_status=None):
+    def __init__(self, vector_store: VectorStore | NullVectorStore | None = None, on_status=None):
         """Initialize the registry with tools and their dependencies.
 
         Args:
             vector_store: Optional vector store instance. Defaults to a new VectorStore.
             on_status: Optional status callback for progress display.
         """
-        # 初始化向量儲存與嵌入客戶端
-        self.store = vector_store or VectorStore()
+        # 初始化嵌入客戶端；向量儲存延遲到 retrieve 真正被呼叫時才建立，
+        # 避免 eval/子代理在停用 retrieve 時仍開啟 ChromaDB/SQLite。
+        self.store = vector_store
         self.embeddings = EmbeddingClient()
         self._on_status = on_status
         # 註冊工具名稱與對應實作
@@ -101,6 +102,9 @@ class ToolRegistry:
             arguments.setdefault("allow_web_search", False)
             arguments.setdefault("max_steps", None)
             arguments.setdefault("spec", None)
+        # retrieve 是唯一需要向量庫的工具；延遲建立，避免無關路徑碰 ChromaDB。
+        if name == "retrieve" and self.store is None:
+            self.store = VectorStore()
 
         try:
             # 執行工具並回傳結果

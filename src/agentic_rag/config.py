@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     agent_profile: str = ""  # profiles/<name>.yaml
     agent_disabled_nodes: str = ""  # 逗號分隔，例如 "reflect,auto_decompose"
     agent_disabled_tools: str = ""  # 逗號分隔，例如 "ask_user"
-    agent_rewrite_enabled: bool = True  # false = 不改寫問題，直接進 planner
+    agent_rewrite_enabled: bool = False  # false = 不改寫問題，直接進 planner
     # 改寫驗證：off = 不驗證 | heuristic = 只用確定性檢查 | verify = 檢查 + LLM 裁判仲裁
     agent_rewrite_verify: str = "verify"
     agent_rewrite_verify_retries: int = 1  # 帶原因重試幾次後才退回原問題

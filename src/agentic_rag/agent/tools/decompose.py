@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 
 from pydantic import BaseModel, Field
+
+from agentic_rag.text_utils import content_words, proper_nouns, years_and_numbers
 
 
 class SubResult(BaseModel):
@@ -11,6 +14,9 @@ class SubResult(BaseModel):
 
     question: str = Field(description="The sub-question that was asked")
     answer: str = Field(description="The concrete answer found, or empty string if not found")
+    evidence: list[str] = Field(
+        default_factory=list, exclude=True, description="Raw local-file snippets the SubAgent saw"
+    )
 
 
 class DecomposeOutput(BaseModel):
@@ -26,6 +32,7 @@ async def decompose(
     allow_web_search: bool = False,
     max_steps: int | None = None,
     spec=None,
+    candidate_files: list[str] | None = None,
 ) -> DecomposeOutput:
     """Break a multi-hop question into sub-questions, answer each independently.
 
@@ -41,6 +48,9 @@ async def decompose(
             (kept off for benchmarks that must stay local-only).
         max_steps: Steps each SubAgent may take. Defaults to
             ``GraphSpec.sub_agent_max_steps``.
+        candidate_files: Files surfaced by the planner's keyword discovery.
+            Passed to every SubAgent as a hint so it does not have to rediscover
+            the same articles from scratch.
 
     Returns:
         A structured summary of each sub-question and its answer.
@@ -85,10 +95,13 @@ async def decompose(
         )  # 建立子代理
         # 佔位符填不進去（上一題沒抽到值）→ 把已確認的事實一併給 sub-agent，
         # 讓它自己從已知線索補完，而不是拿著「in ?」去送死。
-        answer = await agent.run(
-            sub_q, max_steps=max_steps, known_facts=_known_facts(results) if _has_unfilled_placeholder(sub_q) else ""
-        )  # 執行子代理取得答案
-        results.append(SubResult(question=sub_q, answer=answer))  # 記錄本題結果
+        known_facts = _known_facts(results) if _has_unfilled_placeholder(sub_q) else ""
+        file_hint = _candidate_file_hint(sub_q, candidate_files or [])
+        agent_question = f"{file_hint}\n\n{sub_q}".strip() if file_hint else sub_q
+        answer = await agent.run(agent_question, max_steps=max_steps, known_facts=known_facts)  # 執行子代理取得答案
+        results.append(
+            SubResult(question=sub_q, answer=answer, evidence=list(getattr(agent, "evidence", []) or []))
+        )  # 記錄本題結果與證據
 
         # Fill placeholders in remaining questions from the answer just obtained
         for j in range(i + 1, len(remaining)):  # 用剛得到的答案填入後續問題的佔位符
@@ -104,6 +117,67 @@ async def decompose(
         await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")  # 送出完成摘要
 
     return DecomposeOutput(results=results)
+
+
+def _normalize_for_match(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    ascii_text = decomposed.encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", " ", ascii_text.lower()).strip()
+
+
+def _candidate_file_hint(question: str, candidate_files: list[str], limit: int = 4) -> str:
+    """Render the most relevant discovered files as a hint for one SubAgent."""
+    if not candidate_files:
+        return ""
+
+    term_infos: list[tuple[str, float, bool]] = []
+    for term in content_words(question, min_len=3):
+        term_infos.append((_normalize_for_match(term), 1.0, False))
+    for term in proper_nouns(question):
+        normalized = _normalize_for_match(term)
+        if normalized and not (re.fullmatch(r"[ivxlcdm]+", normalized) and len(normalized) <= 3):
+            term_infos.append((normalized, 2.0, False))
+    for term in years_and_numbers(question):
+        term_infos.append((_normalize_for_match(term), 3.0, False))
+
+    file_tokens: dict[str, set[str]] = {}
+    file_stems: dict[str, str] = {}
+    for filename in candidate_files:
+        stem = re.sub(r"\.[A-Za-z0-9]+$", "", filename)
+        stem_norm = _normalize_for_match(stem)
+        if stem_norm:
+            file_stems[filename] = stem_norm
+            file_tokens[filename] = set(stem_norm.split())
+
+    scores: dict[str, float] = {}
+    for term_norm, weight, _ in term_infos:
+        if not term_norm:
+            continue
+        is_phrase = " " in term_norm
+        matches = [
+            filename
+            for filename, stem_norm in file_stems.items()
+            if (term_norm in stem_norm if is_phrase else term_norm in file_tokens[filename])
+        ]
+        if not matches:
+            continue
+        # Rare terms are more discriminative: "tapestry" should beat "war".
+        idf = 1.0 / len(matches)
+        for filename in matches:
+            scores[filename] = scores.get(filename, 0.0) + weight * idf
+
+    question_norm = _normalize_for_match(question)
+    scored = [
+        (score + (10.0 if file_stems.get(filename, "") in question_norm else 0.0), filename)
+        for filename, score in scores.items()
+    ]
+    if scored:
+        chosen = [f for _, f in sorted(scored, key=lambda item: (item[0], -len(item[1])), reverse=True)[:limit]]
+    else:
+        chosen = candidate_files[:limit]
+    if not chosen:
+        return ""
+    return "Candidate files (prefer these for this sub-question):\n" + "\n".join(f"- {f}" for f in chosen)
 
 
 def _has_unfilled_placeholder(text: str) -> bool:

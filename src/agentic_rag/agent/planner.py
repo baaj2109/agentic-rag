@@ -2,51 +2,196 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
+from pathlib import Path
 
 from agentic_rag.agent.prompts import PLANNER_PROMPT
 from agentic_rag.agent.tools.response import tool_text
 from agentic_rag.config import settings
 from agentic_rag.models.schemas import AgentState
-from agentic_rag.text_utils import MIN_WORD_LEN, STOPWORDS, word_tokens
+from agentic_rag.text_utils import (
+    SENTENCE_LEADERS,
+    STOPWORDS,
+    month_names,
+    proper_nouns,
+    word_tokens,
+    years_and_numbers,
+)
+
+_QUOTED_PHRASE_RE = re.compile(r'"([^"]{2,80})"|“([^”]{2,80})”|\'([^\']{2,80})\'')
+_PROPER_PHRASE_RE = re.compile(r"\b[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9'&.-]*(?:\s+[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9'&.-]*)+")
+_NON_ENTITY_STARTERS = {
+    "according",
+    "assume",
+    "consider",
+    "given",
+    "imagine",
+    "let",
+    "lets",
+    "note",
+    "picture",
+    "say",
+    "suppose",
+    "think",
+}
+_ROMAN_NUMERAL_RE = re.compile(r"^[ivxlcdm]+$")
 
 
 class PlannerMixin:
     @staticmethod
-    def _extract_keywords(text: str, limit: int = 12) -> list[str]:
-        """Extract keyword phrases from a question for file discovery.
+    def _normalize_match_text(text: str) -> str:
+        """Normalize text for filename/keyword matching (case, accents, punctuation)."""
+        decomposed = unicodedata.normalize("NFKD", text or "")
+        ascii_text = decomposed.encode("ascii", "ignore").decode("ascii")
+        return re.sub(r"[^a-z0-9]+", " ", ascii_text.lower()).strip()
 
-        Tokenises, strips possessives, drops pure stopwords and very short
-        tokens, then builds adjacent bigrams (phrases like "first lady") AND
-        unigrams. Bigrams are listed first because phrase searches are more
-        specific and surface the right file (e.g. ``file_search "first lady"``
-        ranks ``Harriet Lane.txt`` first). Consecutive duplicate tokens are
-        collapsed so "first name ... first lady" does not emit "first first".
+    @staticmethod
+    def _extract_match_terms(text: str, limit: int = 80) -> list[tuple[str, float]]:
+        """Extract weighted search/match terms from a question.
+
+        Order matters: quoted phrases and proper nouns first (they identify the
+        entities a FRAMES-style question is about), then unigrams, then bigrams.
+        Unigrams before bigrams is deliberate — long questions otherwise spend the
+        whole keyword budget on adjacent-word noise and never reach terms like
+        ``tapestry`` or ``zirconium``.
 
         Args:
-            text: The (rewritten) question text.
-            limit: Maximum number of keyword phrases to return.
+            text: Question text
+            limit: Maximum number of terms to return
 
         Returns:
-            list[str]: Deduplicated keyword phrases.
+            List of (term, weight) tuples
         """
-        filtered = [w for w in word_tokens(text) if w not in STOPWORDS and len(w) >= MIN_WORD_LEN]
-        # 摺疊連續重複 token（避免 "first first" 這類垃圾 bigram）
+        terms: list[tuple[str, float]] = []
+        seen: set[str] = set()
+
+        def add(term: str, weight: float) -> None:
+            cleaned = " ".join((term or "").lower().split())
+            if len(cleaned) < 2 or cleaned in seen:
+                return
+            tokens = cleaned.split()
+            if tokens and all(t in STOPWORDS for t in tokens):
+                return
+            if cleaned in _NON_ENTITY_STARTERS:
+                return
+            seen.add(cleaned)
+            terms.append((cleaned, weight))
+
+        for m in _QUOTED_PHRASE_RE.finditer(text or ""):
+            add(next(g for g in m.groups() if g), 5.0)
+
+        for m in _PROPER_PHRASE_RE.finditer(text or ""):
+            phrase = re.sub(r"^(the|a|an)\s+", "", m.group(0).strip(), flags=re.IGNORECASE)
+            add(phrase, 4.0)
+
+        for term in proper_nouns(text or ""):
+            # Roman numerals (II/III/IV...) are useful in names but far too
+            # generic as filename/content signals (World War II, Paul II...).
+            if term in _NON_ENTITY_STARTERS or (_ROMAN_NUMERAL_RE.fullmatch(term) and len(term) <= 3):
+                continue
+            add(term, 3.0)
+
+        for num in years_and_numbers(text or ""):
+            if len(num) >= 2:
+                add(num, 3.0)
+        for month in month_names(text or ""):
+            add(month, 3.0)
+
+        # Discover-specific floor is 3 (not the global MIN_WORD_LEN=4) so short
+        # but decisive terms like "war", "art", "oil", "day" are not dropped.
+        filtered = [
+            w for w in word_tokens(text or "") if w not in STOPWORDS and w not in SENTENCE_LEADERS and len(w) >= 3
+        ]
         collapsed: list[str] = []
         for w in filtered:
             if not collapsed or collapsed[-1] != w:
                 collapsed.append(w)
-        content = collapsed
-        bigrams = [" ".join(p) for p in zip(content, content[1:])]
-        unigrams = list(content)
-        # 片語優先，再補 unigram
-        phrases = bigrams + unigrams
-        seen: set[str] = set()
-        result: list[str] = []
-        for p in phrases:
-            if p not in seen:
-                seen.add(p)
-                result.append(p)
-        return result[:limit]
+        for w in collapsed:
+            add(w, 1.0)
+        for pair in zip(collapsed, collapsed[1:]):
+            add(" ".join(pair), 2.0)
+
+        return terms[:limit]
+
+    @staticmethod
+    def _extract_keywords(text: str, limit: int = 20) -> list[str]:
+        """Extract keyword phrases from a question for file discovery.
+
+        Tokenises, strips possessives, drops pure stopwords and very short
+        tokens, then emits quoted/proper/number terms first, followed by
+        unigrams and bigrams. Bigrams are still useful for phrases like
+        ``first lady`` or ``dewey decimal``, but they no longer starve the
+        unigram budget on long multi-hop questions.
+
+        Args:
+            text: Question text
+            limit: Maximum number of keywords to return
+
+        Returns:
+            List of keyword phrases
+        """
+        return [term for term, _ in PlannerMixin._extract_match_terms(text, limit=limit * 3)][:limit]
+
+    @staticmethod
+    def _list_filenames(search_path: str, limit: int = 5000) -> list[str]:
+        """List files under ``search_path`` as search-path-relative names.
+
+        Args:
+            search_path: Path to search
+            limit: Maximum number of files to return
+
+        Returns:
+            List of filenames
+        """
+        root = Path(search_path).expanduser().resolve()
+        if not root.is_dir():
+            return []
+        names: list[str] = []
+        for path in root.rglob("*"):
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            names.append(path.relative_to(root).as_posix())
+            if len(names) >= limit:
+                break
+        return sorted(names)
+
+    @classmethod
+    def _filename_matches(cls, filenames: list[str], text: str) -> dict[str, tuple[float, list[str]]]:
+        """Score filenames by weighted term overlap with the question.
+
+        Args:
+            filenames: List of filenames
+            text: Question text
+
+        Returns:
+            Dictionary of filename -> (score, matched_terms)
+        """
+        prepared: list[tuple[str, str, float, bool]] = []
+        for term, weight in cls._extract_match_terms(text, limit=100):
+            normalized = cls._normalize_match_text(term)
+            if normalized:
+                prepared.append((term, normalized, weight, " " in normalized))
+
+        hits: dict[str, tuple[float, list[str]]] = {}
+        for filename in filenames:
+            stem = re.sub(r"\.[A-Za-z0-9]+$", "", filename)
+            normalized = cls._normalize_match_text(stem)
+            if not normalized:
+                continue
+            tokens = set(normalized.split())
+            score = 0.0
+            matched: list[str] = []
+            for term, normalized_term, weight, is_phrase in prepared:
+                if is_phrase:
+                    if normalized_term in normalized:
+                        score += weight * 3
+                        matched.append(term)
+                elif normalized_term in tokens:
+                    score += weight
+                    matched.append(term)
+            if score:
+                hits[filename] = (score, matched)
+        return hits
 
     async def _discover(self, state: AgentState) -> dict:
         """Deterministically surface candidate files relevant to the question.
@@ -78,6 +223,11 @@ class PlannerMixin:
         if self.on_status:
             await self.on_status("Discovering relevant files...")
 
+        terms = self._extract_match_terms(text, limit=120)
+        weight_by_term = dict(terms)
+        filenames = self._list_filenames(search_path)
+        filename_hits = self._filename_matches(filenames, text) if filenames else {}
+
         self._debug_log("discover", {"keywords": keywords}, {})
 
         async def _search(kw: str) -> tuple[str, str]:
@@ -89,13 +239,19 @@ class PlannerMixin:
                 self._debug_log("discover", {"keyword": kw, "error": str(e)}, {})
                 return kw, ""
 
-        # file_search 會 fork 兩個 ripgrep 子行程；平行跑避免 12 個關鍵詞串行拖慢每輪
+        # file_search 會 fork 兩個 ripgrep 子行程；平行跑避免關鍵詞串行拖慢每輪
         outputs = await asyncio.gather(*(_search(kw) for kw in keywords))
 
-        # 每個關鍵詞取前 3 名檔案，跨關鍵詞取聯集；以「命中多少個不同關鍵詞」
-        # 排序（而非總命中數），避免超大型通用檔（如 President of the United
-        # States.txt）淹沒真正相關的小檔（如 Harriet Lane.txt）。
-        file_keywords: dict[str, set[str]] = {}
+        # 每個關鍵詞取前 3 名檔案；內容命中與「檔名直接命中」合併計分。
+        # 檔名命中很重要：FRAMES 題常用間接描述（例如 "the tapestry"），
+        # 內容關鍵字抽不到，但檔名 Bayeux_Tapestry.html 能直接對上。
+        file_terms: dict[str, set[str]] = {}
+        file_weights: dict[str, float] = {}
+
+        def _add_file_hit(filename: str, term: str, weight: float) -> None:
+            file_terms.setdefault(filename, set()).add(term)
+            file_weights[filename] = file_weights.get(filename, 0.0) + weight
+
         for kw, output in outputs:
             hits_this_kw: list[str] = []
             for line in output.split("\n"):
@@ -106,9 +262,20 @@ class PlannerMixin:
                 if fname:
                     hits_this_kw.append(fname)
             for fname in hits_this_kw[:3]:
-                file_keywords.setdefault(fname, set()).add(kw)
+                _add_file_hit(fname, kw, weight_by_term.get(kw, 1.0))
 
-        ranked = sorted(file_keywords.items(), key=lambda x: (len(x[1]), len(x[0])), reverse=True)
+        for fname, (score, matched) in filename_hits.items():
+            for term in matched:
+                file_terms.setdefault(fname, set()).add(term)
+            file_weights[fname] = file_weights.get(fname, 0.0) + score
+
+        # Weighted score is primary: a filename phrase hit (e.g. "Pope Paul II")
+        # is much stronger evidence than accumulating many generic unigram hits.
+        ranked = sorted(
+            file_terms.items(),
+            key=lambda item: (file_weights.get(item[0], 0.0), len(item[1]), -len(item[0])),
+            reverse=True,
+        )
         top = [f for f, _ in ranked[:10]]
         self._debug_log("discover", {"candidate_files": top}, {})
         if top and self.on_status:

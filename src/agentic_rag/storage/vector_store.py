@@ -135,3 +135,26 @@ class VectorStore:
             int: Chunk count.
         """
         return self.collection.count()  # 回傳 collection 中的 Chunk 總數
+
+
+class NullVectorStore:
+    """No-op vector store for eval/benchmark paths that disable ``retrieve``.
+
+    Avoids opening ChromaDB/SQLite entirely, which is required when multiple
+    eval workers run concurrently in one process.
+    """
+
+    def add_chunks(self, chunks: list[Chunk], embeddings: list[list[float]] | None = None) -> None:
+        return None
+
+    def search(self, query: Query, embeddings: list[list[float]] | None = None) -> list[Chunk]:
+        return []
+
+    def reset(self) -> None:
+        return None
+
+    def delete_collection(self) -> None:
+        return None
+
+    def count(self) -> int:
+        return 0

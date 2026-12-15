@@ -66,6 +66,7 @@ class SubAgent:  # 單一子問題的迷你 agent
         self.label = label  # 標籤
         self.allow_web_search = allow_web_search  # 是否允許網路搜尋
         self.spec = spec or resolve_spec()  # GraphSpec
+        self.evidence: list[str] = []  # 本子問題看到的本地檔案證據（給 reflect 用）
         self._tool_defs = self._build_tools()  # 建立工具定義
         self._system_prompt = apply_tool_policy(  # 套用工具政策
             SYSTEM_PROMPT, self.spec.disabled_tools, {t["function"]["name"] for t in self._tool_defs}
@@ -147,6 +148,7 @@ class SubAgent:  # 單一子問題的迷你 agent
             {"role": "system", "content": self._system_prompt},
             {"role": "user", "content": user_content},
         ]
+        self.evidence = []  # 重置本次子問題的證據
         tool_defs = self._tool_defs  # 工具定義
         api_errors = 0  # API 錯誤計數
 
@@ -221,6 +223,13 @@ class SubAgent:  # 單一子問題的迷你 agent
                         output = f"Error: {e}"  # 記錄錯誤
 
                     await self._status(f"  ← {tc.name}: {' '.join(output.split())[:240] or '(empty)'}")  # 回報結果
+                    if (
+                        tc.name in {"file_search", "read_file", "read_table", "retrieve"}
+                        and output
+                        and not output.startswith("Error")
+                    ):
+                        if len(self.evidence) < 12:
+                            self.evidence.append(output[:1200])  # 保留給 auto_decompose 的 reflect 證據
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": output[:3000], "name": tc.name}
                     )  # 附加工具結果
