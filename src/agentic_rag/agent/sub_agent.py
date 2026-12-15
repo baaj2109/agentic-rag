@@ -131,22 +131,24 @@ class SubAgent:  # 單一子問題的迷你 agent
 
         Returns:
             The answer string, or an error/empty message.
+
+        Workflow（每步）：
+        1. ``llm.generate`` 取得回覆。
+        2. ``[LLM API error`` → ``_api_error_step`` 計數；連續兩次失敗直接回傳錯誤。
+        3. 有 ``tool_calls`` → ``_submit_answer_result`` 先檢查 submit_answer
+           （可用答案直接回傳；不可用記進 ``rejected``），再 ``_run_tool_calls``
+           依序 append assistant + 各 tool 結果（順序不可換，否則 API 報錯），
+           成功的 file 工具輸出收進 ``self.evidence``（上限 12 則、每則 1200 字）。
+        4. 只有文字 → ``_handle_text_only``：短可用文字視為答案；其餘 append
+           assistant + user 催促繼續用工具。
+        5. 什麼都沒有 → append user 提示 ``submit_answer``。
+        6. ``max_steps`` 用盡 → ``_fallback_answer`` 從最後 assistant 訊息回退。
         """
         await self._status(f"Starting: {question[:80]}...")  # 回報開始
 
-        if known_facts:  # 已知事實注入
-            user_content = (  # 組合使用者內容
-                "Facts already established from earlier sub-questions — use them, "
-                "do not re-derive them:\n"
-                f"{known_facts}\n\n"
-                f"Now answer this sub-question: {question}"
-            )
-        else:  # 無已知事實
-            user_content = question  # 直接使用問題
-
         messages: list[dict] = [  # 訊息歷史
             {"role": "system", "content": self._system_prompt},
-            {"role": "user", "content": user_content},
+            {"role": "user", "content": self._user_content(question, known_facts)},
         ]
         self.evidence = []  # 重置本次子問題的證據
         tool_defs = self._tool_defs  # 工具定義
@@ -157,121 +159,170 @@ class SubAgent:  # 單一子問題的迷你 agent
             content = (result.text or "").strip()  # 取得內容
             tool_calls = result.tool_calls  # 工具呼叫
 
-            if content.startswith("[LLM API error"):  # API 錯誤  # API 錯誤
-                api_errors += 1  # 增加錯誤計數
-                await self._status(f"  ! LLM error ({api_errors}/{max_steps}): {content[:160]}")  # 回報錯誤
-                if api_errors >= 2:  # 連續失敗
-                    # 同一份 history 連續失敗兩次：再重試只是燒步數，直接回報失敗
-                    return f"(sub-agent LLM error: {content[:200]})"  # 回報失敗
-                messages.append(  # 提示呼叫工具  # 提示重試
+            if content.startswith("[LLM API error"):  # API 錯誤
+                api_errors, abort = await self._api_error_step(content, api_errors, max_steps)
+                if abort is not None:  # 連續失敗兩次：再重試只是燒步數，直接回報失敗
+                    return abort
+                messages.append(  # 提示重試
                     {"role": "user", "content": "The previous call failed. Try again with a valid tool call."}
                 )
-                continue  # 繼續  # 繼續迴圈  # 繼續下一步
+                continue  # 繼續下一步
 
-            # Agent called submit_answer — extract and return
+            # Agent called tools — 先檢查 submit_answer，再執行其餘工具
             if tool_calls:  # 有工具呼叫
-                rejected: dict[str, str] = {}  # 被拒的 submit_answer
-                for tc in tool_calls:  # 執行工具呼叫  # 處理工具呼叫
-                    if tc.name == "submit_answer":  # submit_answer 不是真工具  # 提交答案
-                        try:  # 執行工具  # 解析工具參數  # 解析參數
-                            raw_args = tc.arguments  # 原始參數
-                            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args  # 解析 JSON
-                        except json.JSONDecodeError:  # 解析失敗  # 解析失敗
-                            args = {}  # 空參數  # 空參數
-                        answer = (args.get("answer") or "").strip()  # 取得答案
-                        if self._is_usable_answer(answer):  # 答案可用
-                            await self._status(f"Answer: {answer[:100]}")  # 回報答案
-                            return answer  # 回傳答案
-                        # 提交的是思考片段／空字串，不算答案：退回繼續搜尋
-                        await self._status(
-                            f"  ! submit_answer got unusable answer ({answer[:60]!r}) — keep searching"
-                        )  # 不可用答案
-                        rejected[tc.id] = (  # 記錄拒絕訊息
-                            "Rejected: that was not a concrete answer. Use the tool results above "
-                            "to find the specific fact (name / year / number), then call "
-                            "submit_answer again with only that fact."
-                        )
-
-                # Other tool calls — execute them and continue.
-                # 組裝順序必須是 assistant → tool(1) → tool(2)…；assistant 訊息
-                # 只能 append 一次，且每個 tool_call 都要有對應的 tool 回覆，
-                # 否則 OpenAI 相容 API 會因訊息序列不合法而報錯。
-                messages.append(result.model_dump())  # 附加 assistant  # 附加 assistant 訊息
-                for tc in tool_calls:
-                    if tc.name == "submit_answer":
-                        # submit_answer 不是真的工具（registry 沒註冊），只回駁回訊息
-                        messages.append(  # 提示使用工具  # 回駁 submit_answer
-                            {
-                                "role": "tool",
-                                "tool_call_id": tc.id,
-                                "content": rejected.get(tc.id, "Rejected."),
-                                "name": tc.name,
-                            }
-                        )
-                        continue  # 繼續  # 跳過
-                    try:
-                        args = (
-                            json.loads(tc.arguments) if isinstance(tc.arguments, str) else (tc.arguments or {})
-                        )  # 解析
-                    except json.JSONDecodeError:
-                        args = {}
-                    await self._status(f"  ↳ {tc.name}({str(args)[:120]})")  # 回報呼叫
-                    try:
-                        resp = await self.tools.execute(tc.name, args, file_search_path=self.file_search_path)  # 執行
-                        output = tool_text(resp)  # 轉文字
-                    except Exception as e:  # 工具錯誤
-                        output = f"Error: {e}"  # 記錄錯誤
-
-                    await self._status(f"  ← {tc.name}: {' '.join(output.split())[:240] or '(empty)'}")  # 回報結果
-                    if (
-                        tc.name in {"file_search", "read_file", "read_table", "retrieve"}
-                        and output
-                        and not output.startswith("Error")
-                    ):
-                        if len(self.evidence) < 12:
-                            self.evidence.append(output[:1200])  # 保留給 auto_decompose 的 reflect 證據
-                    messages.append(
-                        {"role": "tool", "tool_call_id": tc.id, "content": output[:3000], "name": tc.name}
-                    )  # 附加工具結果
+                answer, rejected = await self._submit_answer_result(tool_calls)
+                if answer is not None:  # submit_answer 給了可用答案 → 直接回傳
+                    return answer
+                await self._run_tool_calls(result, tool_calls, rejected, messages)
                 continue
 
             # No tool call but has text — agent might be done
             if content:  # 有文字回覆
-                if not self._is_usable_answer(content):  # 非答案文字
-                    # 思考/頻道殘留，不是答案
-                    await self._status(f"  ! non-answer text ({content[:60]!r}) — forcing a tool call")  # 強制工具呼叫
-                    messages.append(result.model_dump())  # 附加 assistant
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": "Your last message was not an answer. Call a tool now (file_search / read_file), then call submit_answer with the specific fact.",
-                        }
-                    )
-                    continue
-                # Check if it looks like a final answer (short, factual)
-                if len(content.split()) <= 30:  # 短文字視為答案
-                    await self._status(f"Answer: {content[:100]}")  # 回報答案
-                    return content  # 回傳答案
-                # Long text without tool call — prompt to use tools
-                messages.append(result.model_dump())
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "You must call a tool. Use file_search to find the answer, then submit_answer with the specific fact.",
-                    }
-                )
+                answer = await self._handle_text_only(result, content, messages)
+                if answer is not None:  # 短且可用的文字視為最終答案
+                    return answer
                 continue
 
             # Neither tool call nor text — prompt again
             messages.append({"role": "user", "content": "Call submit_answer with your answer."})  # 提示提交答案
 
-        # Exhausted steps — try to extract from last assistant message
-        last_content = ""  # 最後內容
-        for msg in reversed(messages):  # 反向搜尋
-            if msg.get("role") == "assistant" and msg.get("content"):  # assistant 訊息
-                last_content = msg["content"].strip()  # 取得內容
-                if last_content:  # 有內容
-                    break  # 停止搜尋
-        if last_content and self._is_usable_answer(last_content) and len(last_content.split()) <= 50:  # 可用答案
-            return last_content  # 回傳最後答案
-        return "(not found within step limit)"  # 未找到
+        return self._fallback_answer(messages)  # 步數用盡：從最後 assistant 訊息回退
+
+    # region SubAgent Helpers
+    @staticmethod
+    def _user_content(question: str, known_facts: str) -> str:
+        """組合 sub-agent 的 user message：有 ``known_facts`` 時先注入已知事實。"""
+        if known_facts:  # 已知事實注入
+            return (  # 組合使用者內容
+                "Facts already established from earlier sub-questions — use them, "
+                "do not re-derive them:\n"
+                f"{known_facts}\n\n"
+                f"Now answer this sub-question: {question}"
+            )
+        return question  # 無已知事實：直接使用問題
+
+    async def _api_error_step(self, content: str, api_errors: int, max_steps: int) -> tuple[int, str | None]:
+        """處理 ``[LLM API error`` 回應：計數 + 狀態回報。
+
+        回傳 ``(new_api_errors, abort)``；連續失敗 >=2 時 ``abort`` 是要直接
+        回傳的錯誤字串，否則為 ``None``（呼叫端補 retry 訊息後 continue）。
+        """
+        api_errors += 1  # 增加錯誤計數
+        await self._status(f"  ! LLM error ({api_errors}/{max_steps}): {content[:160]}")  # 回報錯誤
+        if api_errors >= 2:
+            # 同一份 history 連續失敗兩次：再重試只是燒步數，直接回報失敗
+            return api_errors, f"(sub-agent LLM error: {content[:200]})"
+        return api_errors, None
+
+    async def _submit_answer_result(self, tool_calls: list) -> tuple[str | None, dict[str, str]]:
+        """檢查 tool_calls 中的 ``submit_answer``，回傳 ``(answer_or_None, rejected)``。
+
+        - 答案通過 ``_is_usable_answer`` → 回傳 ``(answer, rejected)``，呼叫端直接結束。
+        - 答案是思考片段/空字串 → 不算答案，記進 ``rejected`` 讓 tool 階段回駁回訊息。
+        """
+        rejected: dict[str, str] = {}
+        for tc in tool_calls:
+            if tc.name != "submit_answer":  # submit_answer 不是真工具
+                continue
+            try:
+                raw_args = tc.arguments
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except json.JSONDecodeError:
+                args = {}
+            answer = (args.get("answer") or "").strip()
+            if self._is_usable_answer(answer):  # 答案可用
+                await self._status(f"Answer: {answer[:100]}")  # 回報答案
+                return answer, rejected
+            # 提交的是思考片段／空字串，不算答案：退回繼續搜尋
+            await self._status(f"  ! submit_answer got unusable answer ({answer[:60]!r}) — keep searching")
+            rejected[tc.id] = (
+                "Rejected: that was not a concrete answer. Use the tool results above "
+                "to find the specific fact (name / year / number), then call "
+                "submit_answer again with only that fact."
+            )
+        return None, rejected
+
+    async def _run_tool_calls(self, result, tool_calls: list, rejected: dict[str, str], messages: list[dict]) -> None:
+        """執行一批 tool_calls 並把結果 append 進 ``messages``。
+
+        組裝順序必須是 assistant → tool(1) → tool(2)…；assistant 訊息只能
+        append 一次，且每個 tool_call 都要有對應的 tool 回覆，否則 OpenAI
+        相容 API 會因訊息序列不合法而報錯。``submit_answer`` 不在 registry，
+        只回駁回訊息；其餘工具真的執行，成功輸出會收進 ``self.evidence``。
+        """
+        messages.append(result.model_dump())  # 附加 assistant 訊息
+        for tc in tool_calls:
+            if tc.name == "submit_answer":
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": rejected.get(tc.id, "Rejected."),
+                        "name": tc.name,
+                    }
+                )
+                continue
+            try:
+                args = json.loads(tc.arguments) if isinstance(tc.arguments, str) else (tc.arguments or {})
+            except json.JSONDecodeError:
+                args = {}
+            await self._status(f"  ↳ {tc.name}({str(args)[:120]})")  # 回報呼叫
+            try:
+                resp = await self.tools.execute(tc.name, args, file_search_path=self.file_search_path)  # 執行
+                output = tool_text(resp)  # 轉文字
+            except Exception as e:  # 工具錯誤
+                output = f"Error: {e}"  # 記錄錯誤
+
+            await self._status(f"  ← {tc.name}: {' '.join(output.split())[:240] or '(empty)'}")  # 回報結果
+            if (
+                tc.name in {"file_search", "read_file", "read_table", "retrieve"}
+                and output
+                and not output.startswith("Error")
+            ):
+                if len(self.evidence) < 12:
+                    self.evidence.append(output[:1200])  # 保留給 auto_decompose 的 reflect 證據
+            messages.append({"role": "tool", "tool_call_id": tc.id, "content": output[:3000], "name": tc.name})
+
+    async def _handle_text_only(self, result, content: str, messages: list[dict]) -> str | None:
+        """處理「沒有 tool_call 但有文字」的 assistant 回覆。
+
+        - 不可用文字（思考/頻道殘留）→ append assistant + user 催促用工具，回 ``None``。
+        - 短且可用（<=30 詞）→ 視為最終答案，回傳 content。
+        - 長文字 → append assistant + user 催促用工具，回 ``None``。
+        """
+        if not self._is_usable_answer(content):  # 非答案文字
+            await self._status(f"  ! non-answer text ({content[:60]!r}) — forcing a tool call")
+            messages.append(result.model_dump())
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "Your last message was not an answer. Call a tool now (file_search / read_file), then call submit_answer with the specific fact.",
+                }
+            )
+            return None
+        if len(content.split()) <= 30:  # 短文字視為答案
+            await self._status(f"Answer: {content[:100]}")
+            return content
+        # Long text without tool call — prompt to use tools
+        messages.append(result.model_dump())
+        messages.append(
+            {
+                "role": "user",
+                "content": "You must call a tool. Use file_search to find the answer, then submit_answer with the specific fact.",
+            }
+        )
+        return None
+
+    def _fallback_answer(self, messages: list[dict]) -> str:
+        """步數用盡時，從最後一則 assistant 訊息回退答案（<=50 詞且可用）。"""
+        last_content = ""
+        for msg in reversed(messages):
+            if msg.get("role") == "assistant" and msg.get("content"):
+                last_content = msg["content"].strip()
+                if last_content:
+                    break
+        if last_content and self._is_usable_answer(last_content) and len(last_content.split()) <= 50:
+            return last_content
+        return "(not found within step limit)"
+
+    # endregion

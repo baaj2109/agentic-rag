@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from functools import cache
@@ -119,6 +120,11 @@ def _debug_log(msg: str):
     import logging
 
     logging.getLogger(__name__).debug("[DEBUG] %s", msg)
+
+
+# Sentinel：OpenAI responses.parse 失敗、需要走 tool-calling 後備方案。
+# 不能用 None，因為 output_parsed 本身可能合法回傳 None。
+_OPENAI_PARSE_FAILED = object()
 
 
 class LLMClient:
@@ -313,99 +319,131 @@ class LLMClient:
 
         # 嘗試使用 OpenAI 原生 structured output
         if self.provider == "openai":
-            try:
-                response = await self._client.responses.parse(
-                    model=self.model, input=messages, text_format=schema, temperature=temperature, max_tokens=max_tokens
-                )
-                result = response.output_parsed
-                if trace:
-                    trace.end(output={"parsed": str(result)[:300]})
-
-                _debug_log(f"""Structured output (responses.parse)\n
-                    messages: {messages}\n
-                    response: {response}\n""")
-                return result
-            except Exception as e:
-                _debug_log(f"responses.parse() failed, falling back to tool calling: {e}")
+            parsed = await self._openai_structured_parse(messages, schema, temperature, max_tokens, trace)
+            if parsed is not _OPENAI_PARSE_FAILED:  # 解析成功（含回傳 None）→ 直接結束
+                return parsed
 
         # 工具呼叫後備方案（Ollama 與其他提供者）
         try:
-            tool_name = "submit_result"
-            tool_def = {
-                "type": "function",
-                "function": {
-                    "name": tool_name,
-                    "description": "Submit the structured result. Call this tool with the answer fields.",
-                    "parameters": schema.model_json_schema(),
-                },
-            }
-            # Force tool_choice so the LLM must call the tool, not just talk about it
-            tool_choice = {"type": "function", "function": {"name": tool_name}}
-            # Ensure enough tokens for the LLM to reach the tool call
-            effective_max_tokens = max(max_tokens, 1024)
-            out = await self.generate(
-                messages,
-                tools=[tool_def],
-                temperature=temperature,
-                max_tokens=effective_max_tokens,
-                tool_choice=tool_choice,
-            )
-            content = out.text.strip()
-            tool_calls = out.tool_calls
-
-            if tool_calls:
-                # 從強制的工具呼叫中取出參數
-                tc = tool_calls[0]
-                arguments_raw = tc.arguments if isinstance(tc.arguments, str) else json.dumps(tc.arguments)
-                parsed = schema.model_validate_json(arguments_raw)
-                if trace:
-                    trace.end(output={"parsed": str(parsed)[:300]})
-                _debug_log(f"""Structured output (tool calling)\n
-                    messages: {messages}\n
-                    tool_call_args: {arguments_raw}\n
-                    parsed: {parsed}\n""")
-                return parsed
-
-            # Ollama sometimes ignores tool_choice and outputs text directly.
-            # Try to construct the model from the text content.
-            if content:
-                import re
-
-                content_clean = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
-                # Try JSON extraction from content
-                json_match = re.search(r"\{[^{}]*\}", content_clean)
-                if json_match:
-                    try:
-                        parsed = schema.model_validate_json(json_match.group(0))
-                        if trace:
-                            trace.end(output={"parsed": str(parsed)[:300]})
-                        _debug_log(f"Structured output (JSON from content): {parsed}")
-                        return parsed
-                    except Exception:
-                        pass
-                # Last resort: if content is short (likely a direct answer),
-                # try to construct the model with the text as the first string field
-                fields = schema.model_fields
-                if len(content_clean) <= 200 and len(fields) == 1:
-                    field_name = list(fields.keys())[0]
-                    try:
-                        parsed = schema(**{field_name: content_clean})
-                        if trace:
-                            trace.end(output={"parsed": str(parsed)[:300]})
-                        _debug_log(f"Structured output (text as single field): {parsed}")
-                        return parsed
-                    except Exception:
-                        pass
-
-            _debug_log(f"Structured output failed: no tool call and no JSON in content: {content[:200]}")
-            if trace:
-                trace.end(output={"error": "no tool call, no JSON"})
-            return None
+            return await self._structured_via_tool_calling(messages, schema, temperature, max_tokens, trace)
         except Exception as e:
             _debug_log(f"Structured output tool calling failed: {e}")
             if trace:
                 trace.end(output={"error": str(e)})
             return None
+
+    async def _openai_structured_parse(
+        self, messages: list[dict], schema: type[T], temperature: float, max_tokens: int, trace
+    ) -> T | None | object:
+        """OpenAI 原生 structured output（responses.parse）。
+
+        回傳 ``_OPENAI_PARSE_FAILED`` sentinel 表示失敗需走後備方案；
+        其餘回傳值（含 ``None``）視為解析完成。
+        """
+        try:
+            response = await self._client.responses.parse(
+                model=self.model, input=messages, text_format=schema, temperature=temperature, max_tokens=max_tokens
+            )
+            result = response.output_parsed
+            if trace:
+                trace.end(output={"parsed": str(result)[:300]})
+
+            _debug_log(f"""Structured output (responses.parse)\n
+                messages: {messages}\n
+                response: {response}\n""")
+            return result
+        except Exception as e:
+            _debug_log(f"responses.parse() failed, falling back to tool calling: {e}")
+            return _OPENAI_PARSE_FAILED
+
+    async def _structured_via_tool_calling(
+        self, messages: list[dict], schema: type[T], temperature: float, max_tokens: int, trace
+    ) -> T | None:
+        """工具呼叫後備方案：強制模型呼叫 submit_result 工具取得結構化結果。
+
+        流程：組 tool 定義 → ``generate``（tool_choice 強制）→ 有 tool_calls
+        則驗證參數；沒有則嘗試從純文字內容重建（Ollama 常忽略 tool_choice）。
+        """
+        tool_name = "submit_result"
+        tool_def = {
+            "type": "function",
+            "function": {
+                "name": tool_name,
+                "description": "Submit the structured result. Call this tool with the answer fields.",
+                "parameters": schema.model_json_schema(),
+            },
+        }
+        # Force tool_choice so the LLM must call the tool, not just talk about it
+        tool_choice = {"type": "function", "function": {"name": tool_name}}
+        # Ensure enough tokens for the LLM to reach the tool call
+        effective_max_tokens = max(max_tokens, 1024)
+        out = await self.generate(
+            messages,
+            tools=[tool_def],
+            temperature=temperature,
+            max_tokens=effective_max_tokens,
+            tool_choice=tool_choice,
+        )
+        content = out.text.strip()
+        tool_calls = out.tool_calls
+
+        if tool_calls:
+            # 從強制的工具呼叫中取出參數
+            tc = tool_calls[0]
+            arguments_raw = tc.arguments if isinstance(tc.arguments, str) else json.dumps(tc.arguments)
+            parsed = schema.model_validate_json(arguments_raw)
+            if trace:
+                trace.end(output={"parsed": str(parsed)[:300]})
+            _debug_log(f"""Structured output (tool calling)\n
+                messages: {messages}\n
+                tool_call_args: {arguments_raw}\n
+                parsed: {parsed}\n""")
+            return parsed
+
+        # Ollama sometimes ignores tool_choice and outputs text directly.
+        # Try to construct the model from the text content.
+        if content:
+            parsed = self._parse_structured_from_content(schema, content, trace)
+            if parsed is not None:
+                return parsed
+
+        _debug_log(f"Structured output failed: no tool call and no JSON in content: {content[:200]}")
+        if trace:
+            trace.end(output={"error": "no tool call, no JSON"})
+        return None
+
+    def _parse_structured_from_content(self, schema: type[T], content: str, trace) -> T | None:
+        """從純文字內容重建結構化結果（tool_choice 被忽略時的後備）。
+
+        嘗試順序：去 ``<think>`` 標籤 → 抓第一個 ``{...}`` JSON → 驗證；
+        失敗且 schema 只有單一欄位且內容簡短時，直接把文字當該欄位值。
+        """
+        content_clean = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+        # Try JSON extraction from content
+        json_match = re.search(r"\{[^{}]*\}", content_clean)
+        if json_match:
+            try:
+                parsed = schema.model_validate_json(json_match.group(0))
+                if trace:
+                    trace.end(output={"parsed": str(parsed)[:300]})
+                _debug_log(f"Structured output (JSON from content): {parsed}")
+                return parsed
+            except Exception:
+                pass
+        # Last resort: if content is short (likely a direct answer),
+        # try to construct the model with the text as the first string field
+        fields = schema.model_fields
+        if len(content_clean) <= 200 and len(fields) == 1:
+            field_name = list(fields.keys())[0]
+            try:
+                parsed = schema(**{field_name: content_clean})
+                if trace:
+                    trace.end(output={"parsed": str(parsed)[:300]})
+                _debug_log(f"Structured output (text as single field): {parsed}")
+                return parsed
+            except Exception:
+                pass
+        return None
 
     def _parse_raw_content(self, content: str) -> tuple[str, list[dict]]:
         """Parse JSON tool call from content.
@@ -467,36 +505,10 @@ class LLMClient:
             dict | None: Normalized envelope ``{stage, step_index, tool, args, done,
             answer, rationale}`` or ``None`` if no valid envelope is found.
         """
-        import json
-        import re
-
         if not content:
             return None
 
-        # 候選 JSON 區塊：程式碼區塊與平衡括號抽取
-        candidates: list[str] = []
-        for fence in re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.DOTALL):
-            candidates.append(fence)
-
-        def _balanced(s: str) -> list[str]:
-            out, depth, start = [], 0, None
-            for i, ch in enumerate(s):
-                if ch == "{":
-                    if depth == 0:
-                        start = i
-                    depth += 1
-                elif ch == "}":
-                    if depth > 0:
-                        depth -= 1
-                        if depth == 0 and start is not None:
-                            out.append(s[start : i + 1])
-            return out
-
-        candidates.extend(_balanced(content))
-        # 若內容本身就是純 JSON，也加入候選
-        candidates.append(content.strip())
-
-        for blob in candidates:
+        for blob in _json_candidates(content):
             blob = blob.strip()
             if not blob.startswith("{"):
                 continue
@@ -506,59 +518,9 @@ class LLMClient:
                 continue
             if not isinstance(data, dict):
                 continue
-
-            # 舊版 tool_call 形狀 -> 轉為 step 動作
-            if "tool_call" in data and isinstance(data["tool_call"], dict):
-                tc = data["tool_call"]
-                return {
-                    "stage": "step",
-                    "step_index": None,
-                    "tool": tc.get("name"),
-                    "args": tc.get("arguments", {}) if isinstance(tc.get("arguments"), dict) else {},
-                    "done": False,
-                    "answer": None,
-                    "rationale": None,
-                }
-
-            # 至少需要一個動作訊號，避免誤配不相關 JSON
-            if "stage" not in data and "tool" not in data and "answer" not in data:
-                continue
-
-            stage = str(data.get("stage", "step")).lower()
-            if stage not in ("step", "answer", "blocked"):
-                stage = "step"
-
-            tool = data.get("tool")
-            raw_args = data.get("args", {})
-            if isinstance(raw_args, str):
-                try:
-                    raw_args = json.loads(raw_args)
-                except Exception:
-                    raw_args = {}
-            if not isinstance(raw_args, dict):
-                raw_args = {}
-
-            done = bool(data.get("done", False))
-            answer = data.get("answer")
-            if answer is not None:
-                answer = str(answer)
-
-            step_index = data.get("step_index")
-            if step_index is not None:
-                try:
-                    step_index = int(step_index)
-                except Exception:
-                    step_index = None
-
-            return {
-                "stage": stage,
-                "step_index": step_index,
-                "tool": tool,
-                "args": raw_args,
-                "done": done,
-                "answer": answer,
-                "rationale": data.get("rationale"),
-            }
+            envelope = _normalize_action_data(data)
+            if envelope is not None:
+                return envelope
 
         return None
 
@@ -593,6 +555,94 @@ class LLMClient:
             "total": resp.usage.output_tokens + resp.usage.input_tokens,
         }
         return GenerateOutput(text=text, usage=usage), usage
+
+
+def _json_candidates(content: str) -> list[str]:
+    """收集模型輸出中可能的 JSON 區塊：程式碼區塊 + 平衡括號抽取 + 原始內容。"""
+    candidates = list(re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.DOTALL))
+    candidates.extend(_balanced_json_objects(content))
+    candidates.append(content.strip())
+    return candidates
+
+
+def _balanced_json_objects(s: str) -> list[str]:
+    """抽取字串中所有平衡的 ``{...}`` 區塊（由外而內依序）。"""
+    out: list[str] = []
+    depth = 0
+    start: int | None = None
+    for i, ch in enumerate(s):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and start is not None:
+                    out.append(s[start : i + 1])
+    return out
+
+
+def _normalize_action_data(data: dict) -> dict | None:
+    """把解析出的 JSON dict 正規化為 action envelope；格式不符回傳 ``None``。
+
+    支援兩種形狀：
+    - 舊版 ``{"tool_call": {...}}`` → 視為 ``stage="step"``、``done=False``。
+    - 新版 ``{stage, tool, args, done, answer, ...}`` → 欄位逐一正規化
+      （stage 白名單、args 字串轉 dict、answer 轉 str、step_index 轉 int）。
+    """
+    # 舊版 tool_call 形狀 -> 轉為 step 動作
+    if "tool_call" in data and isinstance(data["tool_call"], dict):
+        tc = data["tool_call"]
+        return {
+            "stage": "step",
+            "step_index": None,
+            "tool": tc.get("name"),
+            "args": tc.get("arguments", {}) if isinstance(tc.get("arguments"), dict) else {},
+            "done": False,
+            "answer": None,
+            "rationale": None,
+        }
+
+    # 至少需要一個動作訊號，避免誤配不相關 JSON
+    if "stage" not in data and "tool" not in data and "answer" not in data:
+        return None
+
+    stage = str(data.get("stage", "step")).lower()
+    if stage not in ("step", "answer", "blocked"):
+        stage = "step"
+
+    tool = data.get("tool")
+    raw_args = data.get("args", {})
+    if isinstance(raw_args, str):
+        try:
+            raw_args = json.loads(raw_args)
+        except Exception:
+            raw_args = {}
+    if not isinstance(raw_args, dict):
+        raw_args = {}
+
+    done = bool(data.get("done", False))
+    answer = data.get("answer")
+    if answer is not None:
+        answer = str(answer)
+
+    step_index = data.get("step_index")
+    if step_index is not None:
+        try:
+            step_index = int(step_index)
+        except Exception:
+            step_index = None
+
+    return {
+        "stage": stage,
+        "step_index": step_index,
+        "tool": tool,
+        "args": raw_args,
+        "done": done,
+        "answer": answer,
+        "rationale": data.get("rationale"),
+    }
 
 
 class EmbeddingClient:

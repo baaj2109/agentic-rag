@@ -56,15 +56,47 @@ async def decompose(
         A structured summary of each sub-question and its answer.
     """
     from agentic_rag.agent.graph_spec import resolve_spec
-    from agentic_rag.agent.sub_agent import SubAgent
 
     if spec is None:
         spec = resolve_spec()  # 解析執行規格（步數上限等）
     if max_steps is None:
         max_steps = spec.sub_agent_max_steps  # 預設子代理最大步數
 
-    parsed: list[str] = []  # 解析後的子問題清單
+    parsed = _parse_sub_questions(questions)  # 解析子問題清單
+    if not parsed:  # 無有效子問題時直接回傳空結果
+        return DecomposeOutput(results=[])
 
+    results: list[SubResult] = []  # 各子問題的回答結果
+    remaining = list(parsed)  # 剩餘待處理的子問題（含佔位符替換）
+
+    for i in range(len(parsed)):  # 逐題由子代理回答
+        if i >= len(remaining):  # 剩餘問題已處理完則停止
+            break
+        sub_q = remaining[i]  # 取出當前子問題
+        results.append(
+            await _answer_subquestion(
+                sub_q,
+                results,
+                file_search_path=file_search_path,
+                on_status=on_status,
+                allow_web_search=allow_web_search,
+                max_steps=max_steps,
+                spec=spec,
+                candidate_files=candidate_files,
+            )
+        )  # 記錄本題結果與證據
+        _fill_remaining_placeholders(remaining, i + 1, results[-1].answer)  # 填入後續問題的佔位符
+
+    await _report_decompose_summary(results, on_status)  # 送出完成摘要
+    return DecomposeOutput(results=results)
+
+
+def _parse_sub_questions(questions: str) -> list[str]:
+    """把 ``questions`` 解析為子問題清單。
+
+    優先嘗試 JSON 陣列；失敗則逐行解析（去 ``-*`` 前綴、跳過 ``#`` 註解行）。
+    """
+    parsed: list[str] = []  # 解析後的子問題清單
     stripped = questions.strip()  # 去除前後空白
 
     if stripped.startswith("["):  # 嘗試將 JSON 陣列解析為子問題
@@ -78,45 +110,54 @@ async def decompose(
             line = line.strip().strip("-*").strip()
             if line and not line.startswith("#"):
                 parsed.append(line)
+    return parsed
 
-    if not parsed:  # 無有效子問題時直接回傳空結果
-        return DecomposeOutput(results=[])
 
-    results: list[SubResult] = []  # 各子問題的回答結果
-    remaining = list(parsed)  # 剩餘待處理的子問題（含佔位符替換）
+async def _answer_subquestion(
+    sub_q: str,
+    results: list[SubResult],
+    *,
+    file_search_path: str | None,
+    on_status,
+    allow_web_search: bool,
+    max_steps: int,
+    spec,
+    candidate_files: list[str] | None,
+) -> SubResult:
+    """由一個 SubAgent 回答單一子問題，回傳 ``SubResult``（含原始證據）。
 
-    for i in range(len(parsed)):  # 逐題由子代理回答
-        if i >= len(remaining):  # 剩餘問題已處理完則停止
-            break
-        sub_q = remaining[i]  # 取出當前子問題
+    佔位符填不進去（上一題沒抽到值）→ 把已確認的事實一併給 sub-agent，
+    讓它自己從已知線索補完，而不是拿著「in ?」去送死。
+    """
+    from agentic_rag.agent.sub_agent import SubAgent
 
-        agent = SubAgent(
-            file_search_path=file_search_path, on_status=on_status, allow_web_search=allow_web_search, spec=spec
-        )  # 建立子代理
-        # 佔位符填不進去（上一題沒抽到值）→ 把已確認的事實一併給 sub-agent，
-        # 讓它自己從已知線索補完，而不是拿著「in ?」去送死。
-        known_facts = _known_facts(results) if _has_unfilled_placeholder(sub_q) else ""
-        file_hint = _candidate_file_hint(sub_q, candidate_files or [])
-        agent_question = f"{file_hint}\n\n{sub_q}".strip() if file_hint else sub_q
-        answer = await agent.run(agent_question, max_steps=max_steps, known_facts=known_facts)  # 執行子代理取得答案
-        results.append(
-            SubResult(question=sub_q, answer=answer, evidence=list(getattr(agent, "evidence", []) or []))
-        )  # 記錄本題結果與證據
+    agent = SubAgent(
+        file_search_path=file_search_path, on_status=on_status, allow_web_search=allow_web_search, spec=spec
+    )  # 建立子代理
+    known_facts = _known_facts(results) if _has_unfilled_placeholder(sub_q) else ""  # 已確認事實上下文
+    file_hint = _candidate_file_hint(sub_q, candidate_files or [])  # 候選檔案提示
+    agent_question = f"{file_hint}\n\n{sub_q}".strip() if file_hint else sub_q
+    answer = await agent.run(agent_question, max_steps=max_steps, known_facts=known_facts)  # 執行子代理取得答案
+    return SubResult(question=sub_q, answer=answer, evidence=list(getattr(agent, "evidence", []) or []))
 
-        # Fill placeholders in remaining questions from the answer just obtained
-        for j in range(i + 1, len(remaining)):  # 用剛得到的答案填入後續問題的佔位符
-            remaining[j] = _fill_placeholders(remaining[j], answer)  # 替換 [year] 等佔位符
 
-    if on_status:
-        # 問題/答案來自 LLM，可能含 [bracket] 等 rich markup，必須 escape 後才送進 UI
-        from rich.markup import escape
+def _fill_remaining_placeholders(remaining: list[str], start: int, answer: str) -> None:
+    """用剛得到的答案填入後續問題的佔位符（``[year]``/``[team]``/``[title]`` 等）。"""
+    for j in range(start, len(remaining)):  # 用剛得到的答案填入後續問題的佔位符
+        remaining[j] = _fill_placeholders(remaining[j], answer)  # 替換 [year] 等佔位符
 
-        summary = "\n\n".join(  # 組合各子問題與答案
-            f"Sub {i + 1}: {escape(r.question)}\n  → {escape(r.answer)}" for i, r in enumerate(results)
-        )
-        await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")  # 送出完成摘要
 
-    return DecomposeOutput(results=results)
+async def _report_decompose_summary(results: list[SubResult], on_status) -> None:
+    """送出 decompose 完成摘要；問題/答案來自 LLM，需 escape 避免 rich markup 解析。"""
+    if not on_status:
+        return
+    # 問題/答案來自 LLM，可能含 [bracket] 等 rich markup，必須 escape 後才送進 UI
+    from rich.markup import escape
+
+    summary = "\n\n".join(  # 組合各子問題與答案
+        f"Sub {i + 1}: {escape(r.question)}\n  → {escape(r.answer)}" for i, r in enumerate(results)
+    )
+    await on_status(f"[bold green]Decompose complete:[/bold green]\n{summary}")  # 送出完成摘要
 
 
 def _normalize_for_match(text: str) -> str:

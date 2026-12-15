@@ -5,7 +5,7 @@ import logging
 import hashlib
 import json
 import re
-from typing import Callable, Awaitable
+from typing import Any, Callable, Awaitable
 
 from langgraph.graph import END, StateGraph
 from langgraph.checkpoint.memory import MemorySaver
@@ -394,19 +394,10 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
 
     # endregion
     # region Agent ReAct Loop
-    async def _call_agent(self, state: AgentState) -> dict:
-        """Agent node: decides the next action based on current state.
-
-        Args:
-            state: Current agent state.
-
-        Returns:
-            dict: Updated state with the assistant's response.
-        """
-
+    async def _announce_agent_turn(self, state: AgentState) -> None:
+        """Emit the per-turn status line and debug snapshot for the agent node."""
         if self.on_status:
             await self.on_status("Agent thinking...")
-
         self._debug_log(
             "agent_node",
             {
@@ -420,50 +411,56 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             },
             {},
         )
+
+    def _best_effort_submit_update(self, state: AgentState) -> dict | None:
+        """Force a best-effort ``submit_answer`` when the step budget is exhausted.
+
+        Returns a state update, or ``None`` when steps remain.
+        """
+        if state.remaining_steps > 0:
+            return None
         # 步數用盡時：不要直接繳回白卷，而是強制以「目前最佳答案」提交，
         # 讓流程仍經 reflect 把關並把答案（即使是部分/不確定的）回傳給使用者，
         # 而不是以一段「exhausted」說明草草結束。
-        if state.remaining_steps <= 0:
-            best_effort = (
-                state.answer
-                or "I could not complete the search within the available steps. "
-                "Based on the facts retrieved, I can only offer a partial answer."
-            )
-            envelope = {"stage": "answer", "answer": best_effort, "rationale": "steps exhausted; best-effort submit"}
-            assistant_msg = {
-                "role": "assistant",
-                "content": best_effort,
-                "action": envelope,
-                "tool_calls": [
-                    {
-                        "id": "force_submit",
-                        "type": "function",
-                        "function": {
-                            "name": "submit_answer",
-                            "arguments": '{"answer": ' + __import__("json").dumps(best_effort) + "}",
-                        },
-                    }
-                ],
-            }
-            return self._build_state_update(
-                state,
+        best_effort = (
+            state.answer
+            or "I could not complete the search within the available steps. "
+            "Based on the facts retrieved, I can only offer a partial answer."
+        )
+        envelope = {"stage": "answer", "answer": best_effort, "rationale": "steps exhausted; best-effort submit"}
+        assistant_msg = {
+            "role": "assistant",
+            "content": best_effort,
+            "action": envelope,
+            "tool_calls": [
                 {
-                    "messages": list(state.messages) + [assistant_msg],
-                    "answer": best_effort,
-                    "awaiting_verification": True,
-                    "last_action": envelope,
-                },
-            )
+                    "id": "force_submit",
+                    "type": "function",
+                    "function": {"name": "submit_answer", "arguments": '{"answer": ' + json.dumps(best_effort) + "}"},
+                }
+            ],
+        }
+        return self._build_state_update(
+            state,
+            {
+                "messages": list(state.messages) + [assistant_msg],
+                "answer": best_effort,
+                "awaiting_verification": True,
+                "last_action": envelope,
+            },
+        )
 
-        messages = list(state.messages)
-
-        # 處理待處理任務隊列
+    @staticmethod
+    def _append_queued_task(state: AgentState, messages: list[dict]) -> None:
+        """Pop the next queued task into the trajectory (``state.input_queue`` is left intact)."""
         updated_queue = list(state.input_queue)
         if updated_queue:
             next_task = updated_queue.pop(0)
             messages.append({"role": "user", "content": f"New task from queue: {next_task}"})
             # state.input_queue = updated_queue
 
+    def _agent_system_content(self, state: AgentState) -> str:
+        """Build the system prompt for this turn (tool policy + web_search removal)."""
         # 1. Build system content (base prompt — no dynamic injection into system msg)
         system_content = self._apply_tool_policy(SYSTEM_PROMPT)
         if not state.allow_web_search:
@@ -479,57 +476,74 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 "Use `file_search` to discover what APIs and routes are available.",
                 "Use `file_search` and `list_files` to discover available files and APIs.",
             )
+        return system_content
 
-        # 2. Compute hashes for prefix stability and plan deduplication
+    @staticmethod
+    def _prefix_hashes(state: AgentState, system_content: str) -> tuple[str, str]:
+        """Compute the system-content and plan hashes used for prefix/plan dedup."""
         system_hash = hashlib.md5(system_content.encode(), usedforsecurity=False).hexdigest()
         current_plan_hash = (
             hashlib.md5(json.dumps(state.plan).encode(), usedforsecurity=False).hexdigest() if state.plan else ""
         )
+        return system_hash, current_plan_hash
 
+    def _initial_prefix_messages(self, state: AgentState, system_content: str, user_question: str) -> list[dict]:
+        """Build the frozen prefix for the very first agent call (system + first user)."""
+        # First call — build initial context with KB info
+        doc_count = self.store.count()
+        if doc_count > 0:
+            kb = f"The knowledge base contains {doc_count} document chunks. Use `retrieve` to search them."
+            search_instruction = ""
+        elif state.allow_web_search:
+            kb = "The knowledge base is empty. Use `web_search` if you need external information."
+            search_instruction = ""
+        else:
+            kb = "The knowledge base is empty. Use `file_search` to search local files."
+            search_instruction = (
+                "IMPORTANT: Web search is disabled. You must use `file_search` and `list_files` to find information locally.\n"
+                "If the PDF/text content isn't indexed in the knowledge base, search source code files with `file_search`."
+            )
+
+        full_content = f"{system_content}\n\n{kb}"
+        if search_instruction:
+            full_content += f"\n\n{search_instruction}"
+        return [{"role": "system", "content": full_content}, {"role": "user", "content": user_question}]
+
+    def _rebuild_message_prefix(
+        self, state: AgentState, messages: list[dict], system_content: str, system_hash: str
+    ) -> tuple[list[dict], str]:
+        """Decide whether the frozen prefix must be rebuilt.
+
+        Returns ``(messages, new_plan_hash)``. ``new_plan_hash`` is ``""`` after a
+        rebuild so the plan section is re-appended; otherwise it keeps
+        ``state.last_plan_hash``.
+        """
         # 3. Determine if prefix needs rebuild (system content changed or first call)
         prefix_changed = (
             not messages
             or messages[0].get("content", "") != system_content
             or (state.last_system_content_hash and state.last_system_content_hash != system_hash)
         )
-
-        if prefix_changed:
-            # Rebuild prefix (first call or system content changed)
-            user_question = state.rewritten_question or state.question
-
-            if not messages:
-                # First call — build initial context with KB info
-                doc_count = self.store.count()
-                if doc_count > 0:
-                    kb = f"The knowledge base contains {doc_count} document chunks. Use `retrieve` to search them."
-                    search_instruction = ""
-                elif state.allow_web_search:
-                    kb = "The knowledge base is empty. Use `web_search` if you need external information."
-                    search_instruction = ""
-                else:
-                    kb = "The knowledge base is empty. Use `file_search` to search local files."
-                    search_instruction = (
-                        "IMPORTANT: Web search is disabled. You must use `file_search` and `list_files` to find information locally.\n"
-                        "If the PDF/text content isn't indexed in the knowledge base, search source code files with `file_search`."
-                    )
-
-                full_content = f"{system_content}\n\n{kb}"
-                if search_instruction:
-                    full_content += f"\n\n{search_instruction}"
-
-                messages = [{"role": "system", "content": full_content}, {"role": "user", "content": user_question}]
-            else:
-                # System content changed — rebuild prefix, keep trajectory
-                old_trajectory = messages[1:]
-                messages = [{"role": "system", "content": system_content}]
-                messages.append({"role": "user", "content": user_question})
-                messages.extend(old_trajectory)
-
-            new_plan_hash = ""  # Force fresh plan on prefix rebuild
-        else:
+        if not prefix_changed:
             # Prefix is stable — track existing plan hash
-            new_plan_hash = state.last_plan_hash
+            return messages, state.last_plan_hash
 
+        # Rebuild prefix (first call or system content changed)
+        user_question = state.rewritten_question or state.question
+        if not messages:
+            messages = self._initial_prefix_messages(state, system_content, user_question)
+        else:
+            # System content changed — rebuild prefix, keep trajectory
+            old_trajectory = messages[1:]
+            messages = [{"role": "system", "content": system_content}]
+            messages.append({"role": "user", "content": user_question})
+            messages.extend(old_trajectory)
+        return messages, ""  # Force fresh plan on prefix rebuild
+
+    async def _compact_and_append_plan(
+        self, state: AgentState, messages: list[dict], current_plan_hash: str, new_plan_hash: str
+    ) -> tuple[list[dict], str]:
+        """Compact the trajectory if needed, then append the plan section when it changed."""
         # 4. Compact if needed (preserves frozen prefix positions 0, 1)
         query_ctx = state.rewritten_question or state.question
         messages = await self._compact_messages(messages, query_context=query_ctx)
@@ -539,7 +553,10 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             plan_text = self._format_plan_section(state.plan, state.plan_index, state.step_results)
             messages.append({"role": "user", "content": plan_text})
             new_plan_hash = current_plan_hash
+        return messages, new_plan_hash
 
+    def _append_dynamic_context(self, state: AgentState, messages: list[dict]) -> None:
+        """Append per-turn context (search path, candidate files, progress, suffix)."""
         # 6. Append dynamic context as trajectory messages (not in system prompt)
         dynamic_context = []
         if state.file_search_path:
@@ -580,9 +597,8 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             if ctx not in recent_contents:
                 messages.append({"role": "user", "content": ctx})
 
-        # 取得工具定義：先濾掉 spec 停用的工具，再依權限過濾 web_search
-        tools = self._build_tools(state)
-
+    async def _generate_agent_result(self, messages: list[dict], tools: list[dict]):
+        """Call the LLM (DSPy or direct) with empty-response retries and tracing."""
         # 在 LLM 呼叫前建立 Langfuse span
         think_span = (
             self._current_trace.span("agent_think", input={"messages_count": len(messages)})
@@ -624,7 +640,13 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                     "tool_calls": [tc.name for tc in tc_info] if tc_info else None,
                 }
             )
+        return result
 
+    def _resolve_plan_advancement(self, state: AgentState, result):
+        """Advance the plan from the agent result and normalise the display text.
+
+        Returns ``(action, new_plan_index, new_step_results, new_step_worked, nudge)``.
+        """
         # 追蹤目前步驟是否已實際執行工具動作（跨 agent 多輪工作同一個步驟時保留）
         had_tool = bool(result.tool_calls)
         content = result.text
@@ -648,6 +670,137 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             new_plan_index, new_step_results, new_step_worked, nudge = self._advance_plan_on_step_done(
                 state, content, had_tool
             )
+        return action, new_plan_index, new_step_results, new_step_worked, nudge
+
+    def _agent_turn_update(
+        self,
+        state: AgentState,
+        messages: list[dict],
+        appended: list[dict],
+        result,
+        action,
+        new_plan_index: int,
+        new_step_results: list[str],
+        new_step_worked: bool,
+        system_hash: str,
+        new_plan_hash: str,
+    ) -> dict:
+        """Build the state update for this agent turn (answer vs tool-call branch)."""
+        has_tool_calls = bool(result.tool_calls)
+        has_content = bool(result.text.strip())
+        # 無 tool_calls 但有內容 → 是文字回答，設 answer+awaiting_verification 讓 reflect 把關
+        if not has_tool_calls and has_content and not state.finished:
+            result_text = result.text.strip()
+            return {
+                "messages": messages + appended,
+                "answer": result_text,
+                "awaiting_verification": True,
+                "remaining_steps": state.remaining_steps - 1,
+                "plan_index": new_plan_index,
+                "step_results": new_step_results,
+                "current_step_worked": new_step_worked,
+                "last_action": action,
+                "last_plan_hash": new_plan_hash,
+                "last_system_content_hash": system_hash,
+                "consecutive_empty_turns": 0,
+            }
+        # tool call 分支同樣要扣步數：這是最常見的一輪，若不扣，
+        # 「agent → execute_tool → reflect → agent」會以 0 步消耗前進，
+        # 直到撞上 LangGraph 的 recursion_limit。
+        return {
+            "messages": messages + appended,
+            "input_queue": state.input_queue,
+            "plan_index": new_plan_index,
+            "step_results": new_step_results,
+            "current_step_worked": new_step_worked,
+            "last_action": action,
+            "last_plan_hash": new_plan_hash,
+            "last_system_content_hash": system_hash,
+            "remaining_steps": state.remaining_steps - 1,
+            "consecutive_empty_turns": 0 if has_tool_calls else state.consecutive_empty_turns + 1,
+        }
+
+    async def _call_agent(self, state: AgentState) -> dict:
+        """Agent 節點：根據目前 state 決定下一個動作（tool call 或文字答案）。
+
+        這個節點是 ReAct 迴圈的「思考」階段：它不直接執行工具，而是組裝
+        prompt/context、呼叫 LLM、把結果正規化後交給 execute_tool 或 reflect。
+
+        Workflow（依序）：
+        1. ``_announce_agent_turn``：發 status 與 debug snapshot。
+        2. ``_best_effort_submit_update``：``remaining_steps<=0`` 時強制用
+           ``state.answer``（或 partial-answer 文案）組一個 ``submit_answer``
+           tool_call，讓流程仍走 reflect 而不是直接結束。
+        3. ``messages = list(state.messages)`` 複製對話；``_append_queued_task``
+           把 ``input_queue`` 最前面任務以 ``New task from queue: ...`` 加進來
+           （注意：這裡只改 messages，不回寫 state.input_queue）。
+        4. ``_agent_system_content``：``SYSTEM_PROMPT`` 套 ``_apply_tool_policy``
+           移除停用工具說明；``allow_web_search=False`` 時再拿掉 web_search
+           相關句子並改寫 file_search 指引。
+        5. ``_prefix_hashes``：算 system_content 與 plan 的 md5，用來判斷
+           frozen prefix 是否要重建、plan section 是否重複。
+        6. ``_rebuild_message_prefix``：第一輪或 system content 變了才重建
+           ``[system, first_user]`` 前綴；``_initial_prefix_messages`` 會依
+           ``store.count()`` / ``allow_web_search`` 決定 KB 說明與 web_search
+           禁用警告。重建後 ``new_plan_hash=""`` 強制重貼 plan。
+        7. ``_compact_and_append_plan``：``_compact_messages`` 壓縮過長對話
+           （保留 position 0/1 frozen prefix），plan hash 變了才 append
+           ``_format_plan_section``。
+        8. ``_append_dynamic_context``：把 CURRENT_SEARCH_PATH、candidate_files、
+           PROGRESS/plan step/tools used、``_system_prompt_suffix`` 以 user
+           訊息追加（近 8 則去重）。
+        9. ``_build_tools``：依 spec.disabled_tools 與 allow_web_search 過濾工具定義。
+        10. ``_generate_agent_result``：Langfuse ``agent_think`` span →
+            DSPy（若啟用）或 ``llm.generate``；空回應先強制 tool call，再空就
+            text-only fallback；最後 span.end。
+        11. ``_resolve_plan_advancement``：清掉 ``[STEP_DONE]``、取結構化
+            ``action``；有 action 用 ``_advance_plan_from_action``，否則用
+            ``_advance_plan_on_step_done``；並把顯示文字從 JSON 信封改成
+            answer/rationale。
+        12. ``appended``：把 ``result.model_dump()``（OpenAI assistant 格式）
+            加進對話；有 nudge 再補一則 user 提醒並 debug ``step_done_blocked``。
+        13. ``_agent_turn_update``：無 tool_calls 但有內容 → 設 ``answer`` +
+            ``awaiting_verification=True``（送 reflect）；否則走 tool-call 分支，
+            兩者都 ``remaining_steps-1``，差別在 answer 分支不帶
+            ``input_queue``、``consecutive_empty_turns=0``。
+
+        之後由 ``_route`` 決定：有 tool_calls → ``execute_tool``；有答案 →
+        ``reflect``；都沒有 → ``END``。
+        """
+
+        # 1. 發狀態列與 debug snapshot
+        await self._announce_agent_turn(state)
+
+        # 2. 步數用盡 → 強制 best-effort submit_answer（仍走 reflect）
+        early_update = self._best_effort_submit_update(state)
+        if early_update is not None:
+            return early_update
+
+        # 3. 複製對話，並把 input_queue 最前面任務塞進 trajectory
+        messages = list(state.messages)
+        self._append_queued_task(state, messages)
+
+        # 4. 組 system prompt + 算 prefix/plan hash
+        system_content = self._agent_system_content(state)
+        system_hash, current_plan_hash = self._prefix_hashes(state, system_content)
+
+        # 5. 決定是否重建 frozen prefix（第一輪或 system content 改變才重建）
+        messages, new_plan_hash = self._rebuild_message_prefix(state, messages, system_content, system_hash)
+
+        # 6. 壓縮過長對話，並在 plan 變更時 append plan section
+        messages, new_plan_hash = await self._compact_and_append_plan(state, messages, current_plan_hash, new_plan_hash)
+
+        # 7. 追加本輪動態 context（search path / candidate files / progress / suffix）
+        self._append_dynamic_context(state, messages)
+
+        # 8. 依 spec 與 web_search 權限過濾工具定義
+        tools = self._build_tools(state)
+
+        # 9. 呼叫 LLM（DSPy 或直接 generate；空回應有 retry/fallback）
+        result = await self._generate_agent_result(messages, tools)
+
+        # 10. 正規化結果：清 [STEP_DONE]、推進 plan、把信封文字改成可讀答案
+        action, new_plan_index, new_step_results, new_step_worked, nudge = self._resolve_plan_advancement(state, result)
         appended = [result.model_dump()]
         if nudge:
             appended.append({"role": "user", "content": nudge})
@@ -663,40 +816,19 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             },
         )
 
-        has_tool_calls = bool(result.tool_calls)
-        has_content = bool(result.text.strip())
-        # 無 tool_calls 但有內容 → 是文字回答，設 answer+awaiting_verification 讓 reflect 把關
-        if not has_tool_calls and has_content and not state.finished:
-            result_text = result.text.strip()
-            update = {
-                "messages": messages + appended,
-                "answer": result_text,
-                "awaiting_verification": True,
-                "remaining_steps": state.remaining_steps - 1,
-                "plan_index": new_plan_index,
-                "step_results": new_step_results,
-                "current_step_worked": new_step_worked,
-                "last_action": action,
-                "last_plan_hash": new_plan_hash,
-                "last_system_content_hash": system_hash,
-                "consecutive_empty_turns": 0,
-            }
-        else:
-            # tool call 分支同樣要扣步數：這是最常見的一輪，若不扣，
-            # 「agent → execute_tool → reflect → agent」會以 0 步消耗前進，
-            # 直到撞上 LangGraph 的 recursion_limit。
-            update = {
-                "messages": messages + appended,
-                "input_queue": state.input_queue,
-                "plan_index": new_plan_index,
-                "step_results": new_step_results,
-                "current_step_worked": new_step_worked,
-                "last_action": action,
-                "last_plan_hash": new_plan_hash,
-                "last_system_content_hash": system_hash,
-                "remaining_steps": state.remaining_steps - 1,
-                "consecutive_empty_turns": 0 if has_tool_calls else state.consecutive_empty_turns + 1,
-            }
+        # 11. 依「文字答案 vs tool call」組 state update（兩者都扣一步）
+        update = self._agent_turn_update(
+            state,
+            messages,
+            appended,
+            result,
+            action,
+            new_plan_index,
+            new_step_results,
+            new_step_worked,
+            system_hash,
+            new_plan_hash,
+        )
         return self._build_state_update(state, update)
 
     def _route(self, state: AgentState) -> str:
@@ -1386,6 +1518,262 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         return chunks
 
     # endregion
+
+    # region Query Helpers
+    @staticmethod
+    def _adjust_max_steps(question: str, max_steps: int) -> int:
+        """依問題複雜度動態調整 agent 步數上限。
+
+        多跳題（含 ``and`` 或較長敘述）容易在預設步數內查不完，這裡把上限
+        從 ``<50`` 提升到 ``50``，避免中途耗盡而強制交卷。
+        """
+        if max_steps < 50 and (" and " in (question or "").lower() or len(question or "") > 120):
+            return 50
+        return max_steps
+
+    def _vague_query_response(
+        self, question: str, max_steps: int, allow_web_search: bool, file_search_path: str | None
+    ) -> AgentState | None:
+        """偵測空泛追問並直接回覆提示，避免進入 agent loop 空轉。
+
+        判斷條件：非問候語、沒有任何 content word、沒有數字、長度 <= 40。
+        命中時回傳一個已 ``finished=True`` 的 ``AgentState``；否則回傳 ``None``。
+        """
+        stripped = (question or "").strip()
+        greetings = {"hi", "hello", "hey", "你好", "哈囉", "嗨", "哈嘍"}
+        is_vague = (
+            stripped
+            and stripped.lower() not in greetings
+            and not content_words(stripped)
+            and not any(ch.isdigit() for ch in stripped)
+            and len(stripped) <= 40
+        )
+        if not is_vague:
+            return None
+
+        hint = "請提供更具體的查詢（例如要查的實體、檔案或問題），我才能繼續搜尋。"
+        return AgentState(
+            question=question,
+            answer=hint,
+            finished=True,
+            remaining_steps=max_steps,
+            max_steps=max_steps,
+            allow_web_search=allow_web_search,
+            file_search_path=file_search_path,
+            consecutive_empty_turns=0,
+        )
+
+    async def _load_checkpoint_state(self, config: dict) -> tuple[Any, Any]:
+        """嘗試從 LangGraph checkpointer 載入上一輪狀態。
+
+        回傳 ``(snapshot, resume_values)``；任何例外都視為沒有可恢復狀態，
+        兩者皆回傳 ``None``，讓 query 走全新狀態路徑。
+        """
+        try:
+            snapshot = await self._graph.aget_state(config)
+            resume = snapshot and snapshot.values
+            if resume:
+                self._debug_log(
+                    "query", {"action": "state_resumed"}, {"current_path": snapshot.values.get("file_search_path")}
+                )
+            return snapshot, resume
+        except Exception:
+            return None, None
+
+    def _history_and_task_question(self, snapshot: Any) -> tuple[str, str | None]:
+        """從 checkpoint snapshot 取出近期對話歷史與原始任務問題。
+
+        僅在 snapshot 存在且 ``values`` 內有 ``messages`` 時才視為有效恢復；
+        否則回傳空歷史與 ``None``，避免殘缺狀態污染新問題。
+        """
+        if not snapshot:
+            return "", None
+        values = snapshot.values or {}
+        if "messages" not in values:
+            return "", None
+        history_text = self._format_history(values.get("messages", [])[-5:])
+        return history_text, values.get("task_question")
+
+    async def _prepare_question(
+        self,
+        question: str,
+        task_question: str | None,
+        history_text: str,
+        file_search_path: str | None,
+        initial_context: str | None,
+    ) -> tuple[str, str, str | None]:
+        """準備送進 planner 的 ``question`` / ``rewritten`` / ``task_question``。
+
+        依序處理：
+        1. 任務切換偵測：新問題與原任務重疊度低時重置 ``task_question``。
+        2. 追問錨定：短追問自動帶回原任務，避免 planner 對模糊輸入迷路。
+        3. 問題改寫：啟用時呼叫 ``rewrite_question``，並支援 verify callback。
+        4. ``initial_context``（eval 模式）包裝進 rewritten。
+        5. ``on_rewrite`` callback 輸出（eval/initial_context 模式會跳過）。
+
+        回傳 ``(question, rewritten, task_question)``，其中 ``question`` 可能已被追問錨定改寫。
+        """
+        # 任務切換：新問題與原任務重疊度低時，重置 task_question，
+        # 避免舊任務污染新問題的搜尋。
+        if task_question and self._is_new_task(question, task_question):
+            task_question = question
+
+        # 追問錨定：短追問（如「應該找得到答案」）自動帶回原任務。
+        if task_question and looks_like_followup(question) and task_question.strip() != question.strip():
+            question = f"{task_question}\nFollow-up: {question}"
+
+        did_rewrite = False
+        if self.spec.rewrite_enabled:
+            if self.on_status:
+                await self.on_status("Rewriting question...")
+
+            # 每一輪都重新改寫當前輸入（不再沿用 checkpoint 裡舊的 rewritten_question）。
+            # current_path 一併傳入，讓 rewrite 知道 agent 已經在該路徑。
+            did_rewrite = True
+
+            async def _on_rewrite_verify(msg: str) -> None:
+                if self.on_status:
+                    await self.on_status(msg)
+                self._debug_log("rewrite", {"action": "verify"}, {"detail": msg})
+
+            rewritten = await rewrite_question(
+                question,
+                history=history_text,
+                llm=self.llm,
+                current_path=file_search_path,
+                task_question=task_question,
+                verify_mode=self.spec.rewrite_verify,
+                verify_retries=self.spec.rewrite_verify_retries,
+                on_verify=_on_rewrite_verify,
+            )
+        else:
+            # rewrite 停用：原問題直接進 planner，不呼叫 LLM 也不發 status。
+            rewritten = question
+
+        if not task_question:
+            task_question = question
+
+        if initial_context:
+            rewritten = (
+                f"Here are the relevant Wikipedia articles:\n\n{initial_context}\n\n"
+                f"Based on the articles above, answer: {rewritten}"
+            )
+
+        # 把改寫後的問題透過 on_rewrite callback 輸出；initial_context 模式（eval）
+        # 的 rewritten 含整份文章，不適合印到 chatlog，故跳過。
+        if self.on_rewrite and did_rewrite and not initial_context and rewritten and rewritten != question:
+            await self.on_rewrite(rewritten)
+
+        return question, rewritten, task_question
+
+    def _resume_update_data(
+        self,
+        question: str,
+        rewritten: str,
+        task_question: str | None,
+        max_steps: int,
+        allow_web_search: bool,
+        file_search_path: str | None,
+        snapshot: Any,
+    ) -> dict:
+        """建立「沿用 checkpoint」的新一輪初始 state update。
+
+        保留既有 ``messages`` 並追加本輪 user message，同時重置 plan / chunks /
+        reflect 計數等易殘留欄位，讓 planner 從 START 重新 discover + 規劃。
+        """
+        existing_messages = snapshot.values.get("messages", []) if snapshot else []
+        update_data = {
+            "question": question,
+            "rewritten_question": rewritten,
+            "task_question": task_question,
+            "answer": "",
+            "finished": False,
+            "remaining_steps": max_steps,
+            "max_steps": max_steps,
+            "retrieved_chunks": [],
+            "auto_decompose_count": 0,
+            "consecutive_empty_turns": 0,
+            "messages": existing_messages + [{"role": "user", "content": question}],
+            "plan": [],
+            "plan_index": 0,
+            "step_results": [],
+            "current_step_worked": False,
+            "reflect_failures": 0,  # 重置失敗次數，避免 carry over 到下一輪
+            "consecutive_premature_submits": 0,
+            "candidate_files": [],  # 清空候選檔案，強制 discover 針對新問題重跑
+            "allow_web_search": allow_web_search,
+            "path_confirmed_for": None,  # 新 user message 清除之前的路徑確認
+            "blocked_base_path": None,  # 同時清除 blocked 路徑
+        }
+        if file_search_path is not None:
+            update_data["file_search_path"] = file_search_path
+        return update_data
+
+    def _initial_state_data(
+        self,
+        question: str,
+        rewritten: str,
+        task_question: str | None,
+        max_steps: int,
+        allow_web_search: bool,
+        file_search_path: str | None,
+    ) -> dict:
+        """建立全新對話的初始 ``AgentState``（model_dump 成 dict）。"""
+        state_data = {
+            "question": question,
+            "rewritten_question": rewritten,
+            "task_question": task_question,
+            "allow_web_search": allow_web_search,
+            "remaining_steps": max_steps,
+            "max_steps": max_steps,
+            "retrieved_chunks": [],
+            "auto_decompose_count": 0,
+            "consecutive_empty_turns": 0,
+        }
+        if file_search_path is not None:
+            state_data["file_search_path"] = file_search_path
+        return AgentState(**state_data).model_dump()
+
+    async def _finalize_state(self, state: AgentState, question: str) -> AgentState:
+        """從 graph 輸出整理最終 ``AgentState.answer`` 並做二次驗證。
+
+        步驟：
+        1. 若 ``state.answer`` 為空，從最後一則 assistant 訊息回填。
+        2. ``_extract_answer_text`` 去除 ``submit_answer(...)`` 殘留語法。
+        3. 仍為空時嘗試用 ``raw_answer`` 再抽一次；都失敗則放 placeholder。
+        4. 非 placeholder 且未 finished 時呼叫 ``_verify_and_route`` 強制驗證。
+        """
+        raw_answer = state.answer
+        if not state.answer and state.messages:
+            for msg in reversed(state.messages):
+                if msg.get("role") == "assistant" and msg.get("content"):
+                    state.answer = msg["content"]
+                    break
+
+        state.answer = self._extract_answer_text(state.answer)
+
+        placeholder = False
+        if not state.answer:
+            fallback = self._extract_answer_text(raw_answer or "")
+            if fallback:
+                state.answer = fallback
+            else:
+                placeholder = True
+                state.answer = (
+                    "No answer was produced. The agent did not reach a concrete answer "
+                    "within the available steps — see the trace above for where it stalled."
+                )
+
+        # 二次驗證：agent 提早結束但答案不充分時，強制再跑一次驗證
+        if state.answer and not state.finished and not placeholder:
+            result = await self._verify_and_route(state, state.answer, question)
+            if result.get("finished"):
+                state.answer = result.get("answer", state.answer)
+                state.finished = True
+
+        return state
+
+    # endregion
     # region Query Entry
     async def query(
         self,
@@ -1398,6 +1786,17 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         max_steps: int = 40,
     ) -> AgentState:
         """Execute a full agentic RAG query loop.
+
+        這是整個 agent 的入口：把一次使用者問題跑完整個 LangGraph 狀態機。
+        內部已拆成多個 helper（見 ``Query Helpers`` region），主流程只負責 orchestrate：
+
+        1. ``_adjust_max_steps`` / ``_vague_query_response``：步數預算與空泛追問短路。
+        2. ``_load_checkpoint_state`` / ``_history_and_task_question``：嘗試恢復 checkpoint。
+        3. ``_prepare_question``：任務切換偵測、追問錨定、rewrite、initial_context 包裝。
+        4. ``_resume_update_data`` / ``_initial_state_data``：組出 LangGraph 初始輸入。
+        5. ``self._graph.ainvoke``：執行 planner → (auto_decompose | agent ⇄ execute_tool) → reflect。
+        6. ``_finalize_state``：抽取最終 answer、placeholder fallback、二次驗證。
+        7. trace end + strip answer，回傳 ``AgentState``。
 
         Args:
             question: The user's input question.
@@ -1421,33 +1820,13 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         # 5. reflect 驗證 → finished 或注入 feedback 重試
         # 6. 後處理：提取 answer、二次驗證、回傳 AgentState
 
-        # 多跳題動態步數預算：含多條件或較長問題時提高步數上限，避免中途耗盡。
-        if max_steps < 50 and (" and " in (question or "").lower() or len(question or "") > 120):
-            max_steps = 50
-
-        # 空泛追問防護：沒有具體內容詞的短訊息（如「應該找得到答案」）不進 agent loop，
-        # 直接回覆請使用者補充，避免空轉。
-        _stripped = (question or "").strip()
-        _greetings = {"hi", "hello", "hey", "你好", "哈囉", "嗨", "哈嘍"}
-        _is_vague = (
-            _stripped
-            and _stripped.lower() not in _greetings
-            and not content_words(_stripped)
-            and not any(ch.isdigit() for ch in _stripped)
-            and len(_stripped) <= 40
+        # 多跳題動態步數預算 + 空泛追問防護（細節在 Query Helpers）
+        max_steps = self._adjust_max_steps(question, max_steps)
+        vague_state = self._vague_query_response(
+            question=question, max_steps=max_steps, allow_web_search=allow_web_search, file_search_path=file_search_path
         )
-        if _is_vague:
-            _hint = "請提供更具體的查詢（例如要查的實體、檔案或問題），我才能繼續搜尋。"
-            return AgentState(
-                question=question,
-                answer=_hint,
-                finished=True,
-                remaining_steps=max_steps,
-                max_steps=max_steps,
-                allow_web_search=allow_web_search,
-                file_search_path=file_search_path,
-                consecutive_empty_turns=0,
-            )
+        if vague_state is not None:
+            return vague_state
 
         metadata = {
             "thread_id": thread_id,
@@ -1461,132 +1840,46 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         try:
             config = {"configurable": {"thread_id": thread_id}, "recursion_limit": self._recursion_limit(max_steps)}
 
-            # 2. 狀態恢復：嘗試從 checkpointer 中恢復之前的對話狀態
-            try:
-                snapshot = await self._graph.aget_state(config)
-                resume = snapshot and snapshot.values
-                if resume:
-                    self._debug_log(
-                        "query", {"action": "state_resumed"}, {"current_path": snapshot.values.get("file_search_path")}
-                    )
-            except Exception:
-                resume = None
-                snapshot = None
+            # 1. 狀態恢復：嘗試從 checkpointer 中恢復之前的對話狀態
+            snapshot, resume = await self._load_checkpoint_state(config)
 
-            # 1. 改寫問題：優化檢索效果
-            # 提取最近的對話歷史用於改寫問題，幫助理解代名詞與延續語意
-            history_text = ""
-            task_question = None
-            if resume and snapshot and "messages" in snapshot.values:
-                msgs = snapshot.values["messages"]
-                history_text = self._format_history(msgs[-5:])
-                task_question = snapshot.values.get("task_question")
+            # 2. 改寫問題：優化檢索效果（追問錨定 / 任務切換 / rewrite / initial_context）
+            history_text, task_question = self._history_and_task_question(snapshot)
+            question, rewritten, task_question = await self._prepare_question(
+                question=question,
+                task_question=task_question,
+                history_text=history_text,
+                file_search_path=file_search_path,
+                initial_context=initial_context,
+            )
 
-            # 任務切換偵測：新問題與原任務重疊度低時，重置 task_question，
-            # 避免舊任務污染新問題的搜尋。
-            if task_question and self._is_new_task(question, task_question):
-                task_question = question
-
-            # 追問錨定：短追問（如「應該找得到答案」）自動帶回原任務，
-            # 避免 planner 對模糊輸入迷路。
-            if task_question and looks_like_followup(question) and task_question.strip() != question.strip():
-                question = f"{task_question}\nFollow-up: {question}"
-
-            if self.spec.rewrite_enabled:
-                if self.on_status:
-                    await self.on_status("Rewriting question...")
-
-                # 每一輪都重新改寫當前輸入（不再沿用 checkpoint 裡舊的 rewritten_question）。
-                # 追問錨定交給 REWRITE_PROMPT 的 rule 4（LLM 依 history 把追問展開回原任務），
-                # 避免「新問題卻沿用舊改寫」導致後續問題被錯誤分類（例如把研究問題誤判成路徑切換）。
-                # current_path 一併傳入，讓 rewrite 知道 agent 已經在該路徑，不會把普通問題
-                # 重寫成路徑切換請求。
-                did_rewrite = True
-
-                async def _on_rewrite_verify(msg: str) -> None:
-                    if self.on_status:
-                        await self.on_status(msg)
-                    self._debug_log("rewrite", {"action": "verify"}, {"detail": msg})
-
-                rewritten = await rewrite_question(
-                    question,
-                    history=history_text,
-                    llm=self.llm,
-                    current_path=file_search_path,
-                    task_question=task_question,
-                    verify_mode=self.spec.rewrite_verify,
-                    verify_retries=self.spec.rewrite_verify_retries,
-                    on_verify=_on_rewrite_verify,
-                )
-            else:
-                # rewrite 停用：原問題直接進 planner，不呼叫 LLM 也不發 status。
-                did_rewrite = False
-                rewritten = question
-            if not task_question:
-                task_question = question
-
-            if initial_context:
-                rewritten = f"Here are the relevant Wikipedia articles:\n\n{initial_context}\n\nBased on the articles above, answer: {rewritten}"
-
-            # 把改寫後的問題透過 on_rewrite callback 輸出，由各 UI 自行決定顯示方式
-            # （TUI 渲染成獨立氣泡、CLI 顯示在狀態列）。initial_context 模式（eval）
-            #  的 rewritten 含整份文章，不適合印到 chatlog，故跳過。did_rewrite 在此輪必為
-            #  True（每輪都重寫），故只剩 rewritten != question 作為去噪條件。
-            if self.on_rewrite and did_rewrite and not initial_context and rewritten and rewritten != question:
-                await self.on_rewrite(rewritten)
-
+            # 3. 初始狀態：依是否有 checkpoint 決定 resume update 或全新 AgentState
+            update_data = None
             if resume:
                 # 新問題：以完整輸入從進入點（planner，內含 discover）重新啟動，
-                # 而非用 ainvoke(None) 從上一個 checkpoint 續跑，
-                # 這樣每一輪都會重新 discover 候選檔案並重新規劃 (planner)。
-                existing_messages = snapshot.values.get("messages", []) if snapshot else []
-                update_data = {
-                    "question": question,
-                    "rewritten_question": rewritten,
-                    "task_question": task_question,
-                    "answer": "",
-                    "finished": False,
-                    "remaining_steps": max_steps,
-                    "max_steps": max_steps,
-                    "retrieved_chunks": [],
-                    "auto_decompose_count": 0,
-                    "consecutive_empty_turns": 0,
-                    "messages": existing_messages + [{"role": "user", "content": question}],
-                    "plan": [],
-                    "plan_index": 0,
-                    "step_results": [],
-                    "current_step_worked": False,
-                    "reflect_failures": 0,  # 重置失敗次數，避免 carry over 到下一輪
-                    "consecutive_premature_submits": 0,
-                    "candidate_files": [],  # 清空候選檔案，強制 discover 針對新問題重跑
-                    "allow_web_search": allow_web_search,
-                    "path_confirmed_for": None,  # 新 user message 清除之前的路徑確認
-                    "blocked_base_path": None,  # 同時清除 blocked 路徑
-                }
-                if file_search_path is not None:
-                    update_data["file_search_path"] = file_search_path
-
                 # 傳入非 None 輸入 → LangGraph 會合併既有 checkpoint 狀態後從 START 重跑，
                 # 因此 planner（內含 discover）會在每一輪重新執行。
+                update_data = self._resume_update_data(
+                    question=question,
+                    rewritten=rewritten,
+                    task_question=task_question,
+                    max_steps=max_steps,
+                    allow_web_search=allow_web_search,
+                    file_search_path=file_search_path,
+                    snapshot=snapshot,
+                )
                 initial = update_data
             else:
-                # 建立全新的 AgentState
-                state_data = {
-                    "question": question,
-                    "rewritten_question": rewritten,
-                    "task_question": task_question,
-                    "allow_web_search": allow_web_search,
-                    "remaining_steps": max_steps,
-                    "max_steps": max_steps,
-                    "retrieved_chunks": [],
-                    "auto_decompose_count": 0,
-                    "consecutive_empty_turns": 0,
-                }
-                if file_search_path is not None:
-                    state_data["file_search_path"] = file_search_path
-                initial = AgentState(**state_data).model_dump()
+                initial = self._initial_state_data(
+                    question=question,
+                    rewritten=rewritten,
+                    task_question=task_question,
+                    max_steps=max_steps,
+                    allow_web_search=allow_web_search,
+                    file_search_path=file_search_path,
+                )
 
-            # 3. 執行圖任務：啟動 LangGraph 狀態機執行 agent → tool → reflect 循環
+            # 4. 執行圖任務：啟動 LangGraph 狀態機執行 agent → tool → reflect 循環
             try:
                 final = await self._graph.ainvoke(initial, config)
             except asyncio.CancelledError:
@@ -1596,43 +1889,14 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 raise
 
             state = AgentState(**final)
-
-            # 4. 後處理：如果沒有明確的 answer 欄位，從最後一則 assistant 訊息中提取
-            raw_answer = state.answer
-            if not state.answer and state.messages:
-                for msg in reversed(state.messages):
-                    if msg.get("role") == "assistant" and msg.get("content"):
-                        state.answer = msg["content"]
-                        break
-
-            state.answer = self._extract_answer_text(state.answer)
-
-            # 4b. 抽取後變空（例如 reflect 清掉 answer、剩下的最後一則是殘留工具語法）
-            #     → 明確回報「沒生出答案」，不要讓 UI 印一個空 panel
-            placeholder = False
-            if not state.answer:
-                fallback = self._extract_answer_text(raw_answer or "")
-                if fallback:
-                    state.answer = fallback
-                else:
-                    placeholder = True
-                    state.answer = (
-                        "No answer was produced. The agent did not reach a concrete answer "
-                        "within the available steps — see the trace above for where it stalled."
-                    )
-
-            # 5. 二次驗證：如果 agent 提早結束但答案不充分，強制再跑一次驗證
-            if state.answer and not state.finished and not placeholder:
-                result = await self._verify_and_route(state, state.answer, question)
-                if result.get("finished"):
-                    state.answer = result.get("answer", state.answer)
-                    state.finished = True
+            # 5. 後處理：提取 answer、placeholder fallback、二次驗證
+            state = await self._finalize_state(state, question)
 
             if self._current_trace:
                 self._current_trace.end(output=state.answer)
             await self._tracer.ashutdown()
 
-            # 6. 清理：移除答案中殘留的特殊標籤或工具格式
+            # 清理：移除答案中殘留的特殊標籤或工具格式
             if state.answer:
                 state.answer = state.answer.strip()
 

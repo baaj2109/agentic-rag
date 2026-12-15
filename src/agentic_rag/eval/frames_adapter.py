@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -152,6 +153,189 @@ async def _frames_accuracy(answer: str, gold_answer: str, question: str, llm: LL
     return 0.0  # 預設錯誤
 
 
+@dataclass
+class _EvalShared:
+    """``run_wiki_eval`` 內部共享的不變設定（每個 worker / 單題都會用到）。"""
+
+    category: str
+    max_steps: int
+    verbose: bool
+    n_queries: int
+    disabled_tools: set[str]
+    judge_llm: LLMClient
+
+
+async def _eval_auto_confirm(question: str) -> str:
+    """eval 模式的 ask_user 自動確認（永遠回答 yes，不阻塞批次）。"""
+    return "yes"
+
+
+def _sample_fields(sample: dict) -> tuple[str, str, list]:
+    """從 eval row 取出 ``(question, gold_answer, wiki_links)``。
+
+    支援 ``question/Prompt`` 與 ``gold_answer/Answer`` 欄位名；``wiki_links``
+    若是字串會嘗試 ``ast.literal_eval`` 解析成 list，失敗則視為單一連結。
+    """
+    question = sample["question"] if "question" in sample else sample["Prompt"]
+    gold_answer = sample.get("gold_answer", sample.get("Answer", ""))
+    raw_links = sample.get("wiki_links", [])
+    if isinstance(raw_links, str):
+        try:
+            raw_links = ast.literal_eval(raw_links)
+        except (ValueError, SyntaxError):
+            raw_links = [raw_links]
+    return question, gold_answer, raw_links
+
+
+async def _download_sample_articles(client: httpx.AsyncClient, raw_links: list, tmp_dir: Path) -> int:
+    """把 sample 的 wiki_links 全部下載成 HTML 檔到 ``tmp_dir``，回傳實際寫入數。"""
+    written = 0
+    for url in raw_links:  # 下載每篇 wiki 文章
+        title = _extract_wikipedia_title(url)  # 萃取標題
+        if not title:  # 無標題則跳過
+            continue
+        html = await _ensure_article(client, title)  # 確保文章已下載
+        if html.strip():  # 有內容才寫入檔案
+            safe = re.sub(r'[\\/*?:"<>|]', "_", title)  # 清理檔名
+            (tmp_dir / f"{safe}.html").write_text(html, encoding="utf-8")  # 寫入 HTML 檔
+            written += 1  # 計數已寫入文章
+    return written
+
+
+def _build_eval_strategy(tmp_dir: Path, disabled_tools: set[str]) -> str:
+    """產生 eval 專用 ``system_prompt_suffix``：列出本地檔案、allowed/blocked tools 與規則。"""
+    file_list = "\n".join(f"  - {f.name}" for f in sorted(tmp_dir.iterdir()))  # 列出檔案
+    allowed_tools = [
+        t
+        for t in ("file_search", "read_file", "list_files", "read_table", "calculator", "decompose", "submit_answer")
+        if t not in disabled_tools
+    ]
+    blocked_tools = sorted(disabled_tools)
+    return f"""Available local files (each is a Wikipedia article in HTML format):
+{file_list}
+
+Allowed tools for this benchmark: {", ".join(allowed_tools)}.
+Do NOT use {", ".join(blocked_tools)}.
+
+Rules:
+1. For each sub-fact, pick the file whose name most directly matches.
+2. Use file_search("keyword") to find matches, then read the matched file with read_file(path, offset=N, max_lines=10).
+3. For counts, rankings, populations, dates, tables, or lists, prefer read_table(path, keyword=...) or read_file around the table/list lines; do not rely on file_search snippets alone.
+4. Switch files if a file's content doesn't match your sub-fact; do NOT read the same file more than 3 times.
+5. submit_answer must contain only the final requested value(s): for a number/name/date output just that value; for multiple items output exactly the requested items in the question's order. Never output "not confirmed", reasoning, partial notes, or extra candidates.
+6. When all sub-facts are found, combine them and call submit_answer.
+
+"""
+
+
+def _tool_call_records(state) -> list[ToolCallRecord]:
+    """從 ``state.messages`` 萃取 ``ToolCallRecord``（含 tool output / error 旗標）。"""
+    tool_calls: list[ToolCallRecord] = []
+    for msg in state.messages:  # 萃取 tool calls
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            for tc in msg["tool_calls"]:
+                fn = tc.get("function", {})
+                try:
+                    args = json.loads(fn.get("arguments", "{}"))
+                except (json.JSONDecodeError, TypeError):
+                    args = {}
+                tool_calls.append(ToolCallRecord(name=fn.get("name", ""), arguments=args))  # 記錄 tool call
+        elif msg.get("role") == "tool":
+            if tool_calls:
+                tool_calls[-1].output = msg.get("content", "")
+                if msg.get("content", "").startswith("Error"):
+                    tool_calls[-1].error = True
+    return tool_calls
+
+
+def _eval_error_result(sample: dict, exc: Exception, category: str) -> EvalResult:
+    """單題拋例外時產生 0 分的 ERROR ``EvalResult``（不拖垮整批）。"""
+    question = sample.get("question", sample.get("Prompt", ""))
+    gold_answer = sample.get("gold_answer", sample.get("Answer", ""))
+    return EvalResult(
+        question=question,
+        category=category,
+        answer=f"ERROR: {exc}",
+        finished=False,
+        tool_calls=[],
+        reflect_failures=0,
+        total_iterations=0,
+        latency_ms=0.0,
+        correctness_score=0.0,
+        groundedness_score=0.0,
+        tool_efficiency=0.0,
+        expected_tools=[],
+        expected_answer_contains=[gold_answer],
+    )
+
+
+async def _run_eval_sample(
+    shared: _EvalShared, client: httpx.AsyncClient, graph: AgentGraph, i: int, sample: dict
+) -> EvalResult:
+    """跑單一 eval 題：下載文章 → strategy prompt → ``graph.query`` → judge → ``EvalResult``。"""
+    question, gold_answer, raw_links = _sample_fields(sample)
+    if shared.verbose:
+        print(f"\n  [{i + 1}/{shared.n_queries}] {question[:80]}...")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="wiki_"))  # 建立暫存目錄
+    try:
+        articles_written = await _download_sample_articles(client, raw_links, tmp_dir)
+        if shared.verbose:
+            print(f"    Articles: {articles_written}  Gold: {gold_answer[:60]}")
+
+        strategy = _build_eval_strategy(tmp_dir, shared.disabled_tools)
+        start = time.perf_counter()  # 記錄開始時間
+
+        async def noop(msg: str):
+            pass
+
+        graph.on_status = noop
+        state = await graph.query(  # 執行 agent 查詢
+            question=question,
+            thread_id=f"{shared.category}_{i}",
+            allow_web_search=False,
+            file_search_path=str(tmp_dir),
+            system_prompt_suffix=strategy,
+            max_steps=shared.max_steps,
+        )
+        elapsed = (time.perf_counter() - start) * 1000  # 計算延遲
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)  # 清理暫存目錄
+
+    accuracy = await _frames_accuracy(state.answer or "", gold_answer, question, shared.judge_llm)  # 計算正確性
+    tool_calls = _tool_call_records(state)
+
+    return EvalResult(
+        question=question,
+        category=shared.category,
+        answer=state.answer or "",
+        finished=state.finished,
+        tool_calls=tool_calls,
+        reflect_failures=state.reflect_failures,
+        total_iterations=max(0, state.max_steps - state.remaining_steps),
+        latency_ms=elapsed,
+        correctness_score=accuracy,
+        groundedness_score=0.0,
+        tool_efficiency=0.0,
+        expected_tools=[],
+        expected_answer_contains=[gold_answer],
+    )
+
+
+def _print_eval_summary(ordered: list[EvalResult], category: str) -> None:
+    """印出 eval 彙總統計（avg accuracy / latency / iterations）。"""
+    n = len(ordered)
+    avg_acc = sum(r.correctness_score for r in ordered) / n  # 平均正確率
+    avg_lat = sum(r.latency_ms for r in ordered) / n  # 平均延遲
+    avg_iter = sum(r.total_iterations for r in ordered) / n  # 平均迭代數
+    print(f"\n{'=' * 60}")
+    print(f"{category} Eval Summary ({n} queries)")
+    print(f"  Avg accuracy:   {avg_acc:.1%}")
+    print(f"  Avg latency:    {avg_lat / 1000:.1f}s")
+    print(f"  Avg iterations: {avg_iter:.1f}")
+    print(f"{'=' * 60}")
+
+
 async def run_wiki_eval(
     rows: list[dict],
     max_steps: int = 30,
@@ -163,6 +347,9 @@ async def run_wiki_eval(
     disable_tools: str = "",
 ) -> list[EvalResult]:
     """Shared evaluation loop over a list of {question, gold_answer, wiki_links}.
+
+    流程：setup spec/shared → 每個 worker 建獨立 ``AgentGraph`` 依序跑題目
+    （``_run_eval_sample``）→ 單題例外記成 ERROR result → 彙總統計並匯出。
 
     Args:
         rows: List of dictionaries with keys: question, gold_answer, wiki_links
@@ -182,9 +369,6 @@ async def run_wiki_eval(
     suffix = f" with {workers} workers" if workers > 1 else ""
     print(f"Running {n_queries} queries{suffix}")  # 印出查詢數量
 
-    async def _auto_confirm(question: str) -> str:
-        return "yes"
-
     disabled_tools = set(EVAL_DISABLED_TOOLS)
     if disable_tools:
         disabled_tools.update(part.strip() for part in disable_tools.split(",") if part.strip())
@@ -197,150 +381,30 @@ async def run_wiki_eval(
         rewrite_enabled=False,
         sub_agent_max_steps=8,  # FRAMES 子問題常需要 file_search→read_file→再查證，5 步太緊
     )
-    judge_llm = LLMClient()  # 評分用 LLM 客戶端
+    shared = _EvalShared(
+        category=category,
+        max_steps=max_steps,
+        verbose=verbose,
+        n_queries=n_queries,
+        disabled_tools=disabled_tools,
+        judge_llm=LLMClient(),  # 評分用 LLM 客戶端
+    )
     results: list[EvalResult | None] = [None] * n_queries  # 依原始順序儲存結果
     done = 0
     progress_lock = asyncio.Lock()
 
-    async def _run_one(client: httpx.AsyncClient, graph: AgentGraph, i: int, sample: dict) -> EvalResult:
-        question = sample["question"] if "question" in sample else sample["Prompt"]  # 取得問題
-        gold_answer = sample.get("gold_answer", sample.get("Answer", ""))  # 取得標準答案
-        raw_links = sample.get("wiki_links", sample.get("wiki_links", []))  # 取得 wiki 連結
-        if isinstance(raw_links, str):
-            try:
-                raw_links = ast.literal_eval(raw_links)  # 解析字串為 list
-            except (ValueError, SyntaxError):
-                raw_links = [raw_links]
-
-        if verbose:
-            print(f"\n  [{i + 1}/{n_queries}] {question[:80]}...")
-
-        tmp_dir = Path(tempfile.mkdtemp(prefix="wiki_"))  # 建立暫存目錄
-        articles_written = 0
-        try:
-            for url in raw_links:  # 下載每篇 wiki 文章
-                title = _extract_wikipedia_title(url)  # 萃取標題
-                if not title:  # 無標題則跳過
-                    continue
-                html = await _ensure_article(client, title)  # 確保文章已下載
-                if html.strip():  # 有內容才寫入檔案
-                    safe = re.sub(r'[\\/*?:"<>|]', "_", title)  # 清理檔名
-                    (tmp_dir / f"{safe}.html").write_text(html, encoding="utf-8")  # 寫入 HTML 檔
-                    articles_written += 1  # 計數已寫入文章
-
-            if verbose:
-                print(f"    Articles: {articles_written}  Gold: {gold_answer[:60]}")
-
-            file_list = "\n".join(f"  - {f.name}" for f in sorted(tmp_dir.iterdir()))  # 列出檔案
-            allowed_tools = [
-                t
-                for t in (
-                    "file_search",
-                    "read_file",
-                    "list_files",
-                    "read_table",
-                    "calculator",
-                    "decompose",
-                    "submit_answer",
-                )
-                if t not in disabled_tools
-            ]
-            blocked_tools = sorted(disabled_tools)
-            strategy = f"""Available local files (each is a Wikipedia article in HTML format):
-{file_list}
-
-Allowed tools for this benchmark: {", ".join(allowed_tools)}.
-Do NOT use {", ".join(blocked_tools)}.
-
-Rules:
-1. For each sub-fact, pick the file whose name most directly matches.
-2. Use file_search("keyword") to find matches, then read the matched file with read_file(path, offset=N, max_lines=10).
-3. For counts, rankings, populations, dates, tables, or lists, prefer read_table(path, keyword=...) or read_file around the table/list lines; do not rely on file_search snippets alone.
-4. Switch files if a file's content doesn't match your sub-fact; do NOT read the same file more than 3 times.
-5. submit_answer must contain only the final requested value(s): for a number/name/date output just that value; for multiple items output exactly the requested items in the question's order. Never output "not confirmed", reasoning, partial notes, or extra candidates.
-6. When all sub-facts are found, combine them and call submit_answer.
-
-"""
-            start = time.perf_counter()  # 記錄開始時間
-
-            async def noop(msg: str):
-                pass
-
-            graph.on_status = noop
-            state = await graph.query(  # 執行 agent 查詢
-                question=question,
-                thread_id=f"{category}_{i}",
-                allow_web_search=False,
-                file_search_path=str(tmp_dir),
-                system_prompt_suffix=strategy,
-                max_steps=max_steps,
-            )
-            elapsed = (time.perf_counter() - start) * 1000  # 計算延遲
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)  # 清理暫存目錄
-
-        accuracy = await _frames_accuracy(state.answer or "", gold_answer, question, judge_llm)  # 計算正確性
-
-        tool_calls: list[ToolCallRecord] = []
-        for msg in state.messages:  # 萃取 tool calls
-            if msg.get("role") == "assistant" and msg.get("tool_calls"):
-                for tc in msg["tool_calls"]:
-                    fn = tc.get("function", {})
-                    try:
-                        args = json.loads(fn.get("arguments", "{}"))
-                    except (json.JSONDecodeError, TypeError):
-                        args = {}
-                    tool_calls.append(ToolCallRecord(name=fn.get("name", ""), arguments=args))  # 記錄 tool call
-            elif msg.get("role") == "tool":
-                if tool_calls:
-                    tool_calls[-1].output = msg.get("content", "")
-                    if msg.get("content", "").startswith("Error"):
-                        tool_calls[-1].error = True
-
-        return EvalResult(
-            question=question,
-            category=category,
-            answer=state.answer or "",
-            finished=state.finished,
-            tool_calls=tool_calls,
-            reflect_failures=state.reflect_failures,
-            total_iterations=max(0, state.max_steps - state.remaining_steps),
-            latency_ms=elapsed,
-            correctness_score=accuracy,
-            groundedness_score=0.0,
-            tool_efficiency=0.0,
-            expected_tools=[],
-            expected_answer_contains=[gold_answer],
-        )
-
     async def _worker(client: httpx.AsyncClient, indices: list[int]) -> None:
         nonlocal done
         graph = AgentGraph(
-            on_ask_user=_auto_confirm, spec=spec, store=NullVectorStore()
+            on_ask_user=_eval_auto_confirm, spec=spec, store=NullVectorStore()
         )  # 每個 worker 獨立 graph，避免共享可變狀態
         try:
             for i in indices:
                 sample = rows[i]
                 try:
-                    result = await _run_one(client, graph, i, sample)
+                    result = await _run_eval_sample(shared, client, graph, i, sample)
                 except Exception as exc:  # 單題失敗不拖垮整批，記成 0 分
-                    question = sample.get("question", sample.get("Prompt", ""))
-                    gold_answer = sample.get("gold_answer", sample.get("Answer", ""))
-                    result = EvalResult(
-                        question=question,
-                        category=category,
-                        answer=f"ERROR: {exc}",
-                        finished=False,
-                        tool_calls=[],
-                        reflect_failures=0,
-                        total_iterations=0,
-                        latency_ms=0.0,
-                        correctness_score=0.0,
-                        groundedness_score=0.0,
-                        tool_efficiency=0.0,
-                        expected_tools=[],
-                        expected_answer_contains=[gold_answer],
-                    )
+                    result = _eval_error_result(sample, exc, category)
                     if verbose:
                         print(f"    ERROR: {exc}")
                 results[i] = result
@@ -361,19 +425,10 @@ Rules:
         await asyncio.gather(*(_worker(client, idxs) for idxs in index_groups if idxs))
 
     ordered = [r for r in results if r is not None]
-    n = len(ordered)
-    if n == 0:  # 無結果則提早返回
+    if len(ordered) == 0:  # 無結果則提早返回
         print("No queries evaluated.")
         return ordered
-    avg_acc = sum(r.correctness_score for r in ordered) / n  # 平均正確率
-    avg_lat = sum(r.latency_ms for r in ordered) / n  # 平均延遲
-    avg_iter = sum(r.total_iterations for r in ordered) / n  # 平均迭代數
-    print(f"\n{'=' * 60}")
-    print(f"{category} Eval Summary ({n} queries)")
-    print(f"  Avg accuracy:   {avg_acc:.1%}")
-    print(f"  Avg latency:    {avg_lat / 1000:.1f}s")
-    print(f"  Avg iterations: {avg_iter:.1f}")
-    print(f"{'=' * 60}")
+    _print_eval_summary(ordered, category)
 
     if output:  # 有指定輸出路徑則匯出報告
         from agentic_rag.eval.reporter import export_report

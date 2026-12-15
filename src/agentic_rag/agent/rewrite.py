@@ -222,7 +222,6 @@ def check_consistency(  # 檢查改寫是否仍詢問相同問題
     Returns:
         list[str]: Human-readable violation descriptions; empty means clean.
     """
-    violations: list[str] = []  # 收集違規描述
     original = original or ""  # 避免 None
     rewritten = (rewritten or "").strip()  # 清理改寫結果
 
@@ -231,37 +230,61 @@ def check_consistency(  # 檢查改寫是否仍詢問相同問題
     if normalize(rewritten) == normalize(original):  # 完全相同不可能漂移
         return []  # identical rewrite cannot drift
 
-    # 可追溯來源：原問題 + 對話歷史 + 任務錨點 + 目前路徑。
-    # 代詞消解會引入「原問題裡沒有、但歷史裡有」的實體，這些是合法的。
-    provenance = normalize(
-        " ".join(p for p in (original, history, task_question or "", current_path or "") if p)
-    )  # 可追溯來源集合
+    provenance = _consistency_provenance(original, history, task_question, current_path)  # 可追溯來源
     rewritten_norm = normalize(rewritten)  # 正規化改寫文字
 
-    # --- C1 時間錨點不可遺失（rule 9）---
-    for anchor in years_and_numbers(original) + month_names(original):  # C1：時間錨點不可遺失
-        if anchor not in rewritten_norm:  # 遺失時間錨點
-            violations.append(f"dropped time anchor {anchor!r} from the original question")
-
-    # --- C2 改寫不得捏造實體／數字（rule 4）---
-    for token in years_and_numbers(rewritten) + proper_nouns(rewritten):  # C2：不得捏造實體或數字
-        if token not in provenance:  # 改寫引入了來源中沒有的實體
-            violations.append(f"invented entity/number {token!r} (not in the question, history or path)")
-
-    # --- C3 主體錨點覆蓋率（rule 3）---
     # 追問（"答案是什麼"）本身沒有錨點，此時要求改寫保留 task_question 的錨點，
     # 否則 rule 5「追問要帶回原任務」完全無從檢查。
-    if looks_like_followup(original) and task_question:  # 追問需保留原任務錨點
-        required_text = task_question  # 追問以原任務為必要文字
-    else:
-        required_text = original  # 一般問題以原問題為必要文字
+    required_text = task_question if (looks_like_followup(original) and task_question) else original
 
+    violations: list[str] = []  # 收集違規描述
+    violations += _c1_time_anchor_violations(original, rewritten_norm)  # C1 時間錨點
+    violations += _c2_invented_violations(rewritten, provenance)  # C2 捏造實體
+    violations += _c3_coverage_violations(required_text, rewritten)  # C3 錨點覆蓋率
+    violations += _c5_degeneracy_violations(original, rewritten)  # C5 輸出退化
+    violations += _c6_path_violations(original, rewritten, current_path)  # C6 路徑切換
+    return violations  # 回傳違規清單
+
+
+def _consistency_provenance(original: str, history: str, task_question: str | None, current_path: str | None) -> str:
+    """可追溯來源（normalize 後）：原問題 + 對話歷史 + 任務錨點 + 目前路徑。
+
+    代詞消解會引入「原問題裡沒有、但歷史裡有」的實體，這些是合法的。
+    """
+    return normalize(" ".join(p for p in (original, history, task_question or "", current_path or "") if p))
+
+
+def _c1_time_anchor_violations(original: str, rewritten_norm: str) -> list[str]:
+    """C1 時間錨點不可遺失（rule 9）：年份/數字/月份必須出現在改寫中。"""
+    violations: list[str] = []
+    for anchor in years_and_numbers(original) + month_names(original):
+        if anchor not in rewritten_norm:
+            violations.append(f"dropped time anchor {anchor!r} from the original question")
+    return violations
+
+
+def _c2_invented_violations(rewritten: str, provenance: str) -> list[str]:
+    """C2 改寫不得捏造實體／數字（rule 4）：改寫中的實體必須來自可追溯來源。"""
+    violations: list[str] = []
+    for token in years_and_numbers(rewritten) + proper_nouns(rewritten):
+        if token not in provenance:
+            violations.append(f"invented entity/number {token!r} (not in the question, history or path)")
+    return violations
+
+
+def _c3_coverage_violations(required_text: str, rewritten: str) -> list[str]:
+    """C3 主體錨點覆蓋率（rule 3）：英文內容詞（stemmed）與中文字元各自檢查。
+
+    中文以「字」計覆蓋率 —— 詞序可以合法翻轉（``誰是X的母親`` →
+    ``X的母親是誰``），不能用詞組/二元組比對，否則純語序調換會被誤判。
+    """
+    violations: list[str] = []
     # 英文：內容詞覆蓋率（經過 stemming，忽略屈折變化）
-    en_required = _stems(set(content_words(required_text)))  # 英文必要內容詞
-    if en_required:  # 英文覆蓋率檢查
-        en_survived = _stems(set(content_words(rewritten)))  # 改寫保留的英文詞
-        ratio, missing = _coverage(en_required, en_survived)  # 計算英文覆蓋率
-        if ratio < EN_COVERAGE_MIN:  # 英文覆蓋率不足
+    en_required = _stems(set(content_words(required_text)))
+    if en_required:
+        en_survived = _stems(set(content_words(rewritten)))
+        ratio, missing = _coverage(en_required, en_survived)
+        if ratio < EN_COVERAGE_MIN:
             preview = ", ".join(repr(m) for m in missing[:6])
             more = f" (+{len(missing) - 6} more)" if len(missing) > 6 else ""
             violations.append(
@@ -269,39 +292,40 @@ def check_consistency(  # 檢查改寫是否仍詢問相同問題
                 f"(kept only {ratio:.0%} of what the question asks about)"
             )
 
-    # 中文：以「字」計覆蓋率。詞序可以合法翻轉，所以不能用詞組/二元組比對，
-    # 否則「誰是X的母親」→「X的母親是誰」這種純語序調換會被誤判成漂移。
-    cjk_required = set(cjk_chars(required_text))  # 中文必要字元
-    if cjk_required:  # 中文覆蓋率檢查
-        cjk_survived = set(cjk_chars(rewritten))  # 改寫保留的中文字元
-        ratio, missing = _coverage(cjk_required, cjk_survived)  # 計算中文覆蓋率
-        if ratio < CJK_COVERAGE_MIN:  # 中文覆蓋率不足
+    # 中文：以「字」計覆蓋率
+    cjk_required = set(cjk_chars(required_text))
+    if cjk_required:
+        cjk_survived = set(cjk_chars(rewritten))
+        ratio, missing = _coverage(cjk_required, cjk_survived)
+        if ratio < CJK_COVERAGE_MIN:
             preview = "".join(sorted(missing)[:8])
             violations.append(
                 f"dropped character(s) from the question: {preview} "
                 f"(kept only {ratio:.0%} of the characters the question asks about)"
             )
+    return violations
 
-    # --- C5 輸出退化（rule 7）---
-    if PREAMBLE_RE.match(rewritten):  # C5：不得含前導語
+
+def _c5_degeneracy_violations(original: str, rewritten: str) -> list[str]:
+    """C5 輸出退化（rule 7）：前導語 / 長度暴增 / 完全沒有原問題內容。"""
+    violations: list[str] = []
+    if PREAMBLE_RE.match(rewritten):
         violations.append("rewrite starts with a preamble instead of returning only the rewritten question")
-    if len(rewritten) > BLOWUP_MIN_CHARS and len(rewritten) > BLOWUP_RATIO * max(len(original), 1):  # 輸出暴增
+    if len(rewritten) > BLOWUP_MIN_CHARS and len(rewritten) > BLOWUP_RATIO * max(len(original), 1):
         violations.append(
             f"rewrite ballooned from {len(original)} to {len(rewritten)} characters, "
             "which usually means content was invented"
         )
-    if not (content_words(rewritten) or cjk_ngrams(rewritten)) and (
-        content_words(original) or cjk_ngrams(original)
-    ):  # 改寫失去所有內容
+    if not (content_words(rewritten) or cjk_ngrams(rewritten)) and (content_words(original) or cjk_ngrams(original)):
         violations.append("rewrite contains none of the question's content")
+    return violations
 
-    # --- C6 不得夾帶路徑切換（current_path 指示）---
-    if (
-        current_path and not PATH_INTENT_RE.search(original) and PATH_INTENT_RE.search(rewritten)
-    ):  # C6：不得轉成路徑切換
-        violations.append("turned a research question into a directory/path-switch request")
 
-    return violations  # 回傳違規清單
+def _c6_path_violations(original: str, rewritten: str, current_path: str | None) -> list[str]:
+    """C6 不得夾帶路徑切換：原問題不是路徑意圖時，改寫也不能變成切目錄請求。"""
+    if current_path and not PATH_INTENT_RE.search(original) and PATH_INTENT_RE.search(rewritten):
+        return ["turned a research question into a directory/path-switch request"]
+    return []
 
 
 async def _judge_consistency(  # 以 LLM 裁判啟發式違規
@@ -394,48 +418,27 @@ async def rewrite_question(  # 重新撰寫問題並驗證
         spec = _resolve_verify_config(verify_mode, verify_retries)  # 解析設定
         verify_mode, verify_retries = spec  # 套用設定
 
-    if settings.debug:
-        logger.debug("\n─── [rewrite] ───")
-        logger.debug("  in.question = %s", question[:200])
-        if current_path:
-            logger.debug("  in.current_path = %s", current_path)
-        if history:
-            logger.debug("  in.history_len = %d", len(history))
-        logger.debug("  in.verify_mode = %s retries=%s", verify_mode, verify_retries)
+    _debug_rewrite_input(question, current_path, history, verify_mode, verify_retries)  # 除錯輸入
 
-    def _common_fields() -> dict[str, str]:  # 共用模板欄位
-        return {"question": question, "history": history or "(no history)", "current_path": current_path or "(none)"}
-
-    attempts = max(0, int(verify_retries)) + 1 if verify_mode != "off" else 1  # 計算嘗試次數
+    attempts = _resolve_attempts(verify_mode, verify_retries)  # 計算嘗試次數
     rejected_text: str = ""  # 上次被拒的改寫
     last_violations: list[str] = []  # 上次違規
     for attempt in range(attempts):  # 重試迴圈
-        if rejected_text:  # 使用重試模板
-            prompt = RETRY_PROMPT.format(  # 組合重試提示
-                rejected=rejected_text, problems="\n".join(f"- {v}" for v in last_violations), **_common_fields()
-            )
-        else:  # 首次使用標準提示
-            prompt = REWRITE_PROMPT.format(**_common_fields())  # 組合標準提示
-        result = await llm.generate([{"role": "user", "content": prompt}])  # 呼叫 LLM 改寫
-        rewritten = (result.text or "").strip()  # 取得改寫文字
-        if not rewritten:  # 空結果退回原問題
-            rewritten = question  # 使用原問題
+        prompt = _rewrite_prompt_for_attempt(rejected_text, last_violations, question, history, current_path)
+        rewritten = await _generate_rewrite(llm, prompt, question)  # 呼叫 LLM 改寫
 
         if verify_mode == "off":  # 關閉驗證直接回傳
-            if settings.debug:
-                logger.debug("  out.rewritten = %s", rewritten[:200])
+            _debug_rewrite_output(rewritten)
             return rewritten  # 回傳改寫
 
         violations = check_consistency(  # 檢查改寫一致性
             question, rewritten, history=history, task_question=task_question, current_path=current_path
         )
-        if not violations:  # 無違規
+        if not violations:  # 無違規 → 接受改寫
             if attempt == 0:  # 首次即通過
-                if settings.debug:
-                    logger.debug("  out.rewritten = %s", rewritten[:200])
-                return rewritten  # 回傳改寫
-            if on_verify:  # 全部失敗回報  # 回報拒絕  # 回報通過
-                await on_verify(f"Rewrite passed after retry: {rewritten[:160]}")  # 重試後通過
+                _debug_rewrite_output(rewritten)
+            elif on_verify:  # 重試後通過
+                await on_verify(f"Rewrite passed after retry: {rewritten[:160]}")  # 回報重試通過
             return rewritten
 
         last_violations = violations  # 記錄違規
@@ -443,13 +446,11 @@ async def rewrite_question(  # 重新撰寫問題並驗證
         if is_final_attempt:  # 最後一次停止重試
             break  # 跳出迴圈
 
-        # 只在「還有下一次機會」時才花裁判成本：最後一輪必然要退回，裁判無從改變結果。
-        if verify_mode == "verify":  # 使用裁判模式
-            verdict = await _judge_consistency(question, rewritten, violations, history, llm)  # 呼叫裁判
-            if verdict is not None and verdict.same_intent:  # 裁判認為等價
-                if on_verify:  # 回報保留
-                    await on_verify(f"Rewrite kept (verified equivalent): {rewritten[:160]}")  # 保留改寫
-                return rewritten
+        rescued = await _judge_rewrite_rescue(
+            question, rewritten, violations, history, verify_mode, llm, on_verify, is_final_attempt
+        )
+        if rescued is not None:  # 裁判認為等價 → 保留改寫
+            return rescued
 
         rejected_text = rewritten  # 記錄被拒改寫
         if on_verify:
@@ -457,16 +458,91 @@ async def rewrite_question(  # 重新撰寫問題並驗證
                 f"Rewrite rejected ({len(violations)} issue(s)), retrying: {violations[0][:140]}"
             )  # 拒絕並重試
 
-    # 全部嘗試都被擋下 → 退回原問題（永遠是合法查詢）
+    return await _rewrite_fallback(question, attempts, last_violations, on_verify)  # 全部失敗退回原問題
+
+
+def _debug_rewrite_input(
+    question: str, current_path: str | None, history: str, verify_mode: str, verify_retries: int
+) -> None:
+    """除錯模式輸出 rewrite 的輸入摘要（問題、路徑、歷史長度、驗證設定）。"""
+    if not settings.debug:
+        return
+    logger.debug("\n─── [rewrite] ───")
+    logger.debug("  in.question = %s", question[:200])
+    if current_path:
+        logger.debug("  in.current_path = %s", current_path)
+    if history:
+        logger.debug("  in.history_len = %d", len(history))
+    logger.debug("  in.verify_mode = %s retries=%s", verify_mode, verify_retries)
+
+
+def _debug_rewrite_output(rewritten: str) -> None:
+    """除錯模式輸出最終採用的改寫文字。"""
+    if settings.debug:
+        logger.debug("  out.rewritten = %s", rewritten[:200])
+
+
+def _resolve_attempts(verify_mode: str, verify_retries: int) -> int:
+    """計算總嘗試次數：verify 關閉時只跑 1 次，否則為 retries+1。"""
+    return max(0, int(verify_retries)) + 1 if verify_mode != "off" else 1
+
+
+def _rewrite_prompt_for_attempt(
+    rejected_text: str, last_violations: list[str], question: str, history: str, current_path: str | None
+) -> str:
+    """組合本輪 prompt：首次用 REWRITE_PROMPT，重試用 RETRY_PROMPT 附違規理由。"""
+    common = {"question": question, "history": history or "(no history)", "current_path": current_path or "(none)"}
+    if rejected_text:
+        return RETRY_PROMPT.format(
+            rejected=rejected_text, problems="\n".join(f"- {v}" for v in last_violations), **common
+        )
+    return REWRITE_PROMPT.format(**common)
+
+
+async def _generate_rewrite(llm: LLMClient, prompt: str, question: str) -> str:
+    """呼叫 LLM 取得改寫；空結果退回原問題（永遠是合法查詢）。"""
+    result = await llm.generate([{"role": "user", "content": prompt}])
+    rewritten = (result.text or "").strip()
+    return rewritten or question
+
+
+async def _judge_rewrite_rescue(
+    question: str,
+    rewritten: str,
+    violations: list[str],
+    history: str,
+    verify_mode: str,
+    llm: LLMClient,
+    on_verify: Callable[[str], Awaitable[None]] | None,
+    is_final_attempt: bool,
+) -> str | None:
+    """verify 模式下請 LLM 裁判仲裁 heuristic 違規；認為等價則回傳改寫供保留。
+
+    只在「還有下一次機會」時才花裁判成本：最後一輪必然要退回，裁判無從改變結果。
+    """
+    if verify_mode != "verify" or is_final_attempt:
+        return None
+    verdict = await _judge_consistency(question, rewritten, violations, history, llm)
+    if verdict is not None and verdict.same_intent:
+        if on_verify:
+            await on_verify(f"Rewrite kept (verified equivalent): {rewritten[:160]}")
+        return rewritten
+    return None
+
+
+async def _rewrite_fallback(
+    question: str, attempts: int, last_violations: list[str], on_verify: Callable[[str], Awaitable[None]] | None
+) -> str:
+    """全部嘗試都被擋下 → 回報並退回原問題（永遠是合法查詢）。"""
     if on_verify:
         await on_verify(
             f"Rewrite rejected after {attempts} attempt(s), using the original question "
             f"({last_violations[0][:120] if last_violations else 'unspecified'})"
         )
     if settings.debug:
-        for v in last_violations:  # 記錄違規
-            logger.debug("  out.rejected = %s", v)  # 記錄被拒原因
-    return question  # 退回原問題
+        for v in last_violations:
+            logger.debug("  out.rejected = %s", v)
+    return question
 
 
 def _resolve_verify_config(  # 解析驗證設定
