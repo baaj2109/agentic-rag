@@ -323,13 +323,15 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
           [2] Technical Findings Summary (new, frozen after creation)
           [3+] recent trajectory (preserved) + new messages (appended)
         """
-        COMPACT_THRESHOLD = 20
-        KEEP_RECENT = 6
+        COMPACT_THRESHOLD = 20  # 訊息數未超過此門檻時不壓縮，直接回傳原列表
+        KEEP_RECENT = 6  # 保留最後 6 則訊息，維持近期推理細節
 
+        # 訊息數未達壓縮門檻，直接回傳，避免不必要的 LLM 呼叫
         if len(messages) <= COMPACT_THRESHOLD:
             return messages
 
-        # --- Frozen prefix: system + first user (by reference, never copied) ---
+        # --- 凍結前綴：system + 第一個 user 問題（以參考保留，不複製、不修改） ---
+        # system prompt 與原始問題是 agent 的「錨」，絕不重寫/複製，避免身份/任務漂移
         system = messages[0] if messages and messages[0].get("role") == "system" else None
         first_user = None
         for m in messages:
@@ -337,28 +339,33 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 first_user = m
                 break
 
+        # 前綴長度 = (有 system ? 1 : 0) + (有 first_user ? 1 : 0)
         prefix_len = (1 if system else 0) + (1 if first_user else 0)
 
-        # --- Find existing summary in trajectory (skip past prefix) ---
+        # --- 在軌跡中尋找既有摘要（從前綴之後開始搜尋，避免誤判 system prompt） ---
         existing_summary = None
-        summary_end_idx = prefix_len  # default: no summary found
+        summary_end_idx = prefix_len  # 預設：未找到摘要，從前綴後開始
         for i in range(prefix_len, len(messages)):
             m = messages[i]
             if m.get("role") == "system" and "[Technical Findings Summary]" in (m.get("content") or ""):
+                # 取出既有摘要文字（去掉標題前綴），供增量更新使用
                 existing_summary = m["content"].replace("[Technical Findings Summary]\n", "").strip()
-                summary_end_idx = i + 1
+                summary_end_idx = i + 1  # 摘要的下一則訊息索引
                 break
 
-        # --- Split trajectory into [to_compact] and [recent] ---
+        # --- 將軌跡分割為 [待壓縮 to_compact] 與 [保留 recent] ---
+        # recent = 最後 KEEP_RECENT 則，維持近期推理細節
         recent = messages[-KEEP_RECENT:] if KEEP_RECENT else []
+        # compact_end 確保 to_compact 與 recent 不重疊
         compact_end = len(messages) - len(recent)
         to_compact = messages[summary_end_idx:compact_end]
 
-        # Skip if nothing to compact
+        # 若沒有可壓縮的內容，直接回傳原 messages
         if not to_compact:
             return messages
 
-        # --- Build compaction prompt with query context and previous summary ---
+        # --- 建立壓縮 prompt：包含 query context、既有摘要與待壓縮歷史 ---
+        # _format_history 把 to_compact 轉成文字；query_context 提供當前任務錨點
         history = self._format_history(to_compact)
         query_block = f"<current_task>{query_context}</current_task>\n\n" if query_context else ""
         prompt = (
@@ -369,19 +376,22 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             f"## Conversation History\n{history}\n\n## Output\nSummary:"
         )
 
+        # 呼叫 LLM 產生摘要（溫度 0、最多 1024 tokens）；空結果則不壓縮
         result = await self.llm.generate([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=1024)
         summary = (result.text or "").strip()
         if not summary:
             return messages
 
-        # --- Rebuild: frozen prefix + summary + recent trajectory ---
+        # --- 重建訊息列表：凍結前綴 + 新摘要 + 近期軌跡 ---
         compacted = []
         if system:
-            compacted.append(system)  # Position 0: immutable
+            compacted.append(system)  # Position 0：不可變的 system prompt
         if first_user:
-            compacted.append(first_user)  # Position 1: immutable
-        compacted.append({"role": "system", "content": f"[Technical Findings Summary]\n{summary}"})  # Position 2
-        compacted.extend(recent)  # Positions 3+: preserved recent + new
+            compacted.append(first_user)  # Position 1：不可變的原始問題
+        # Position 2：新產生的技術發現摘要
+        compacted.append({"role": "system", "content": f"[Technical Findings Summary]\n{summary}"})
+        # Positions 3+：保留的近期軌跡（+ 之後新追加的訊息）
+        compacted.extend(recent)
 
         if settings.debug:
             logger.debug("\n─── [compaction] ───")
