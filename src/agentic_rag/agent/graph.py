@@ -17,7 +17,8 @@ from agentic_rag.agent.graph_spec import NODE_BYPASS, GraphSpec, apply_tool_poli
 from agentic_rag.agent.executor import ExecutorMixin
 from agentic_rag.agent.planner import PlannerMixin
 from agentic_rag.agent.reflector import ReflectorMixin
-from agentic_rag.agent.rewrite import looks_like_followup, rewrite_question
+from agentic_rag.agent.rewrite import rewrite_question
+from agentic_rag.agent.rewrite_checks import looks_like_followup
 from agentic_rag.agent.tools import ToolRegistry, DecomposeOutput
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient

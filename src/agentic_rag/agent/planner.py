@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import unicodedata
 from pathlib import Path
 
 from agentic_rag.agent.prompts import PLANNER_PROMPT

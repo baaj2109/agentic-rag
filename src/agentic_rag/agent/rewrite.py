@@ -2,42 +2,15 @@ from __future__ import annotations
 
 import logging
 
-import re
 from typing import Awaitable, Callable, Literal
 
 from pydantic import BaseModel, Field
 
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
-from agentic_rag.text_utils import (
-    cjk_chars,
-    cjk_ngrams,
-    content_words,
-    month_names,
-    normalize,
-    proper_nouns,
-    years_and_numbers,
-)
-from agentic_rag.agent.rewrite_checks import (
-    FOLLOWUP_RE,
-    PREAMBLE_RE,
-    PATH_INTENT_RE,
-    EN_COVERAGE_MIN,
-    CJK_COVERAGE_MIN,
-    BLOWUP_RATIO,
-    BLOWUP_MIN_CHARS,
-    _stem,
-    _stems,
-    _coverage,
-    _consistency_provenance,
-    _c1_time_anchor_violations,
-    _c2_invented_violations,
-    _c3_coverage_violations,
-    _c5_degeneracy_violations,
-    _c6_path_violations,
-    looks_like_followup,
-    check_consistency,
-)
+from agentic_rag.agent.rewrite_checks import check_consistency, looks_like_followup as _looks_like_followup
+
+looks_like_followup = _looks_like_followup
 
 logger = logging.getLogger(__name__)
 
