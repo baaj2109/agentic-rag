@@ -6,3 +6,7 @@ __pycache__/
 .env
 *.egg-info/
 tmp/log.txt
+.vscode/
+.devin
+.mypy_cache
+.pytest_cache
