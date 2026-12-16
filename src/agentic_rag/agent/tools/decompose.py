@@ -161,9 +161,9 @@ async def _report_decompose_summary(results: list[SubResult], on_status) -> None
 
 
 def _normalize_for_match(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text or "")
-    ascii_text = decomposed.encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^a-z0-9]+", " ", ascii_text.lower()).strip()
+    from agentic_rag.agent.discovery import normalize_match_text
+
+    return normalize_match_text(text)
 
 
 def _candidate_file_hint(question: str, candidate_files: list[str], limit: int = 4) -> str:
