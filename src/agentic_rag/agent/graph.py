@@ -774,9 +774,15 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         tools = self._build_tools(state)
 
         # 9-12. 呼叫 LLM、正規化結果、組裝 appended
-        result, action, new_plan_index, new_step_results, new_step_worked, nudge, appended = await self._run_llm_and_advance(
-            state, messages, tools
-        )
+        (
+            result,
+            action,
+            new_plan_index,
+            new_step_results,
+            new_step_worked,
+            nudge,
+            appended,
+        ) = await self._run_llm_and_advance(state, messages, tools)
 
         # 13. 依「文字答案 vs tool call」組 state update（兩者都扣一步）
         update = self._agent_turn_update(
@@ -1248,6 +1254,12 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         (without quotes) so advancement can be verified against ACTUAL tool calls
         rather than the model-claimed ``done`` flag. Returns ``None`` when the step
         has no quoted keyword (e.g. a pure reasoning/"combine" step).
+
+        Args:
+            step: The plan step.
+
+        Returns:
+            The expected keyword or None.
         """
         if not step:
             return None
@@ -1640,6 +1652,16 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         5. ``on_rewrite`` callback 輸出（eval/initial_context 模式會跳過）。
 
         回傳 ``(question, rewritten, task_question)``，其中 ``question`` 可能已被追問錨定改寫。
+
+        Args:
+            question: The original question.
+            task_question: The task question.
+            history_text: The history text.
+            file_search_path: The file search path.
+            initial_context: The initial context.
+
+        Returns:
+            A tuple containing the question, rewritten question, and task question.
         """
         # 任務切換：新問題與原任務重疊度低時，重置 task_question，
         # 避免舊任務污染新問題的搜尋。
@@ -1708,6 +1730,18 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
 
         保留既有 ``messages`` 並追加本輪 user message，同時重置 plan / chunks /
         reflect 計數等易殘留欄位，讓 planner 從 START 重新 discover + 規劃。
+
+        Args:
+            question: The original question.
+            rewritten: The rewritten question.
+            task_question: The task question.
+            max_steps: The maximum number of steps.
+            allow_web_search: Whether to allow web search.
+            file_search_path: The file search path.
+            snapshot: The snapshot.
+
+        Returns:
+            A dictionary containing the update data.
         """
         existing_messages = snapshot.values.get("messages", []) if snapshot else []
         update_data = {

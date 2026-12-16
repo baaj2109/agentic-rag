@@ -152,6 +152,15 @@ def _consistency_provenance(original: str, history: str, task_question: str | No
     """可追溯來源（normalize 後）：原問題 + 對話歷史 + 任務錨點 + 目前路徑。
 
     代詞消解會引入「原問題裡沒有、但歷史裡有」的實體，這些是合法的。
+
+    Args:
+        original: The original question.
+        history: The conversation history.
+        task_question: The task question.
+        current_path: The current path.
+
+    Returns:
+        The provenance string.
     """
     return normalize(" ".join(p for p in (original, history, task_question or "", current_path or "") if p))
 
@@ -179,6 +188,13 @@ def _c3_coverage_violations(required_text: str, rewritten: str) -> list[str]:
 
     中文以「字」計覆蓋率 —— 詞序可以合法翻轉（``誰是X的母親`` →
     ``X的母親是誰``），不能用詞組/二元組比對，否則純語序調換會被誤判。
+
+    Args:
+        required_text: The required text.
+        rewritten: The rewritten text.
+
+    Returns:
+        The violations.
     """
     violations: list[str] = []
     # 英文：內容詞覆蓋率（經過 stemming，忽略屈折變化）
@@ -228,5 +244,3 @@ def _c6_path_violations(original: str, rewritten: str, current_path: str | None)
     if current_path and not PATH_INTENT_RE.search(original) and PATH_INTENT_RE.search(rewritten):
         return ["turned a research question into a directory/path-switch request"]
     return []
-
-

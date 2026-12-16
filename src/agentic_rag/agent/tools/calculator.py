@@ -6,7 +6,13 @@ import ast
 
 
 def _verify_expression(node: ast.AST, allowed_funcs: dict, allowed_names: dict):
-    """Recursively verify that the AST node is safe to evaluate."""
+    """Recursively verify that the AST node is safe to evaluate.
+
+    Args:
+        node (ast.AST): The AST node to verify.
+        allowed_funcs (dict): The allowed functions.
+        allowed_names (dict): The allowed names.
+    """
     if isinstance(node, ast.Expression):
         _verify_expression(node.body, allowed_funcs, allowed_names)
     elif isinstance(node, ast.BinOp):

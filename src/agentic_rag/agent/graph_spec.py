@@ -290,7 +290,16 @@ def resolve_spec(spec: "GraphSpec | dict[str, Any] | None" = None) -> GraphSpec:
 def apply_tool_policy(
     prompt: str, disabled: set[str] | frozenset[str], enabled_tools: set[str] | None = None
 ) -> str:  # 從 prompt 中移除禁用工具的廣告文本
-    """Remove prompt text that advertises tools disabled by the spec."""
+    """Remove prompt text that advertises tools disabled by the spec.
+
+    Args:
+        prompt: The prompt to filter.
+        disabled: The set of disabled tool names.
+        enabled_tools: The set of enabled tool names.
+
+    Returns:
+        The filtered prompt.
+    """
     import re  # 延遲導入正則模塊
 
     disabled = set(disabled or ())  # 規範化爲集合

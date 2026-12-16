@@ -69,6 +69,11 @@ class ToolRegistry:
     decompose = staticmethod(decompose.decompose)
 
     def __init__(self, vector_store: VectorStore | NullVectorStore | None = None, on_status=None):
+        """
+        Args:
+            vector_store (VectorStore | NullVectorStore | None, optional): The vector store to use. Defaults to None.
+            on_status (Any, optional): The status callback. Defaults to None.
+        """
         self.store = vector_store
         self.embeddings = EmbeddingClient()
         self._on_status = on_status
@@ -90,12 +95,30 @@ class ToolRegistry:
         }
 
     def get_names(self) -> set[str]:
+        """
+        Returns:
+            set[str]: The names of the tools.
+        """
         return {d["function"]["name"] for d in self.get_definitions()}
 
     def get_definitions(self) -> list[dict]:
+        """
+        Returns:
+            list[dict]: The tool definitions.
+        """
         return TOOL_DEFINITIONS
 
     async def execute(self, name: str, arguments: dict[str, Any], file_search_path: str | None = None) -> str:
+        """Execute a tool by name with the given arguments.
+
+        Args:
+            name (str): The name of the tool to execute.
+            arguments (dict[str, Any]): The arguments to pass to the tool.
+            file_search_path (str | None, optional): The file search path. Defaults to None.
+
+        Returns:
+            str: _description_
+        """
         fn = self._tools.get(name)
         if not fn:
             return f"Error: unknown tool '{name}'"

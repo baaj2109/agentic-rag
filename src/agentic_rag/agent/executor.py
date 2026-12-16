@@ -30,74 +30,15 @@ class ExecutorMixin:
         這個節點是 ReAct 迴圈的「動手」階段：agent 只決定要呼叫什麼，這裡負責
         驗證、執行、收集證據，最後交給 reflect 判斷答案是否可接受。
 
-        Workflow（依序）：
-        1. 取 ``state.messages[-1]`` 的 ``tool_calls``。
-           - 沒有 tool_calls：走 ``_handle_direct_response``。
-             * content 是 filler（ready to proceed / base directory / ...）且尚未
-               有 answer → 補一則 user 提醒，逼 agent 繼續找資料。
-             * content 是一般文字 → 設為候選答案 ``answer`` +
-               ``awaiting_verification=True``（finished 仍 False，交給 reflect）。
-             * content 空 → 回傳 ``{}``，不更新 state。
-        2. 有 tool_calls：建立 ``_ToolExecContext``，把本輪要共用的可變狀態
-           （messages / retrieved_chunks / file_search_path / input_queue /
-           path_confirmed_for / blocked_base_path）複製一份，避免直接改 state。
-        3. 對每個 tool_call 呼叫 ``_run_tool_call``：
-           a. ``_tool_call_name_args`` 解析工具名與 raw arguments
-              （支援 OpenAI ``function`` 格式、扁平 dict、物件三種形狀）。
-           b. 沒有 name → 跳過。
-           c. 工具被 ``spec.disabled_tools`` 停用 → 直接回 error tool message。
-           d. ``_parse_tool_arguments`` 把 raw_args 轉成 dict；
-              JSON 錯誤 / 非 object → 回 invalid-JSON tool message。
-           e. 有 ``on_status`` → 顯示工具執行狀態。
-           f. ``_should_block_repeat``：同一工具同參數在歷史中已出現 >=2 次
-              （含當前這次）就擋下，避免 list_files/read_file 死循環；
-              ``submit_answer`` 不受此限。
-           g. ``decompose`` 特殊處理：已跑過就回傳快取結果；否則注入
-              ``allow_web_search / spec / sub_agent_max_steps / candidate_files``。
-           h. ``submit_answer`` → ``_handle_submit_answer`` 直接回傳 state update：
-              - 先用 ``state.last_action.answer``（信封權威值），沒有才用
-                ``arguments.answer``。
-              - ``_compute_plan_done`` 判斷 plan 是否真的走完。
-              - plan 沒走完且還沒超過 ``max_premature_submits`` →
-                回 nudge「還有這些步驟需要工具資料」，清空 answer、不 finished、
-                ``consecutive_premature_submits+1``、扣一步後早退。
-              - 超過上限 → 照常把答案交給 reflect（best-effort）。
-              - 通過 → ``answer=...``、``awaiting_verification=True``、
-                ``finished=False``、``consecutive_premature_submits=0``。
-           i. ``_web_search_denial``：web_search 被關閉，或題目是排名/表格題
-              （tallest/ranking/top 200...）且 query 不是 Dewey/分類號 →
-              回 denial，逼 agent 改用 file_search + read_table。
-           j. ``set_base_path`` 安全柵欄 ``_set_base_path_gate``：
-              - 目標已是目前路徑 → 回「Already at」+ 提醒繼續原任務。
-              - 需要 ask_user 同意；互動模式下 ``ask_user`` 被停用也不自動放行，
-                只有完全沒有 ``on_ask_user`` handler 的 batch/benchmark 才自動確認。
-              - 沒有 ``path_confirmed_for`` 對到 target → 標記
-                ``blocked_base_path`` 並回 Security Error。
-           k. ``_invoke_tool`` 真正執行：
-              - 建 Langfuse span ``tool_{name}``。
-              - ``ask_user`` 且有 handler → ``_ask_user_with_path_handling``
-                （處理 path 參數、從問題文字抓路徑、ok/yes/y/確認/是 → 更新
-                ``path_confirmed_for`` 並清掉 ``blocked_base_path``）。
-              - 其他工具 → ``tools.execute``（registry 會注入 base_path、
-                file_search 的 pattern/query 相容、decompose 額外參數，
-                retrieve 才 lazy 建 VectorStore）。
-              - ``tool_text`` 統一成字串。
-              - ``_maybe_append_ranking_table``：排名題的 file_search 成功時
-                自動對第一個命中的檔案補跑 ``read_table``，把表格內容接在後面。
-              - span.end、on_status 印出 tool preview；file_search 再印摘要。
-           l. ``_record_tool_result`` 收尾：
-              - ``set_base_path`` 成功 → 更新 ``ctx.file_search_path``。
-              - ``add_to_queue`` 成功 → task 字串加入 ``ctx.input_queue``。
-              - 把 tool message（role=tool / tool_call_id / content / name）附加回對話。
-              - ``retrieve`` → ``_chunks_from_output`` 拆回 Chunk 去重加入
-                ``retrieved_chunks``。
-              - ``file_search / read_file / read_table`` 成功 → 也包成 Chunk
-                （content 前 4000 字）加入 ``retrieved_chunks``，讓 reflect 看得到
-                本地檔案證據。
-        4. 所有 tool_calls 跑完（且沒有 submit_answer 早退）→
-           ``_build_state_update`` 回傳：messages、retrieved_chunks、
-           ``remaining_steps-1``、file_search_path、input_queue、
-           path_confirmed_for、blocked_base_path。
+        Workflow：
+        1. 沒有 ``tool_calls`` → ``_handle_direct_response``（filler 提醒或候選答案）。
+        2. 有 ``tool_calls`` → 建立 ``_ToolExecContext`` 複製本輪可變狀態，
+           逐一呼叫 ``_run_tool_call``；``submit_answer`` 會提早回傳 state update。
+        3. 全部跑完 → 回傳 messages / retrieved_chunks / path 狀態等 update dict。
+
+        每個 tool_call 的細節（解析、停用、參數、重複防護、特殊工具分派、
+        執行、side effect、證據收集）由 ``_run_tool_call`` 與各 helper 分工，
+        細節說明在各方法自己的 docstring。
 
         之後 LangGraph 固定 ``execute_tool → reflect``：reflect 會用
         ``retrieved_chunks`` 判斷答案是否 grounded；不通過就把 feedback 塞回
@@ -133,7 +74,16 @@ class ExecutorMixin:
     # region Direct response (no tool calls)
 
     def _handle_direct_response(self, state: AgentState) -> dict:
-        """Handle the last assistant message when it contains no tool calls."""
+        """處理最後一則 assistant 訊息沒有 ``tool_calls`` 的情況。
+
+        - ``content`` 為空 → 回傳 ``{}``，不更新 state。
+        - ``content`` 是 filler（ready to proceed / base directory / how can i
+          help / correct directory...）且尚未有 ``state.answer`` → 補一則 user
+          訊息提醒「還沒回答，要用 file_search/read_file 繼續查」，避免 agent
+          只聊天不動手。
+        - 其餘一般文字 → 視為候選答案：``answer=content``、``finished=False``、
+          ``awaiting_verification=True``，送 reflect 驗證（不直接結束）。
+        """
         content = state.messages[-1].get("content", "").strip()  # 取訊息內容
         if not content:
             return {}
@@ -178,7 +128,15 @@ class ExecutorMixin:
         return {"role": "tool", "tool_call_id": ExecutorMixin._tool_call_id(tc), "content": content, "name": name}
 
     def _parse_tool_arguments(self, raw_args: Any, name: str) -> tuple[dict | None, str | None]:
-        """Parse tool arguments; returns ``(arguments, error_message)``."""
+        """把 tool call 的 raw arguments 正規化成 ``dict``。
+
+        - 空值 → ``{}``；字串 → ``json.loads``（失敗或非 object → 錯誤訊息）；
+          已是 ``dict`` → 複製後回傳；其他型別 → ``parse_json_loose`` 再驗證。
+
+        Returns:
+            ``(arguments, None)`` 成功；``(None, error_message)`` 失敗，
+            呼叫端把 error_message 包成 tool message 回給 agent。
+        """
         if not raw_args:
             raw_args = "{}"  # 空參數預設為空物件
 
@@ -210,7 +168,12 @@ class ExecutorMixin:
         return arguments, None
 
     def _repeat_call_count(self, state: AgentState, name: str, arguments: dict) -> int:
-        """Count previous identical calls, including the current one in ``state.messages``."""
+        """計算歷史中「同名 + 同參數」的 tool call 次數（含當前這次）。
+
+        掃描 ``state.messages`` 裡所有 assistant 訊息的 ``tool_calls``，
+        支援 OpenAI ``function`` 巢狀格式與扁平 dict 兩種形狀；參數字串
+        先 ``json.loads`` 再以排序後的 items tuple 比對。
+        """
         repeat_count = 0  # 重複呼叫計數
         wanted = tuple(sorted((arguments or {}).items()))
         for m in state.messages:
@@ -232,7 +195,12 @@ class ExecutorMixin:
         return repeat_count
 
     def _should_block_repeat(self, state: AgentState, name: str, arguments: dict) -> bool:
-        """Block identical non-submit tool calls after they have already run twice."""
+        """同一工具同參數已出現 >=2 次（含當前）就擋下，避免死循環。
+
+        ``submit_answer`` 豁免：它可能被 premature-submit 退回後需要重試。
+        其他工具（典型如 ``list_files``/``read_file`` 同參數重複）被擋時
+        回覆「已經有這個結果了，不要再用相同參數呼叫」。
+        """
         # submit_answer 允許重複嘗試（可能因 plan 未完成被退回）；其他工具連續相同參數呼叫會被擋下。
         return name != "submit_answer" and self._repeat_call_count(state, name, arguments) >= 2
 
@@ -250,14 +218,24 @@ class ExecutorMixin:
 
     @staticmethod
     def _decompose_completed_output(new_messages: list[dict]) -> str | None:
-        """Return the cached decompose result if the tool already ran this turn."""
+        """若對話裡已有 ``decompose`` 的 tool result，回傳快取結果擋下重複拆解。
+
+        找 ``role=tool`` 且 ``name=decompose`` 的最後一則訊息，包成
+        「Decompose already completed + 舊結果」的提醒；沒有則回 ``None``。
+        """
         existing = [m for m in new_messages if m.get("role") == "tool" and m.get("name") == "decompose"]
         if not existing:
             return None
         return f"Decompose already completed:\n\n{existing[-1]['content']}\n\nUse these results instead of calling decompose again."
 
     def _decompose_arguments(self, state: AgentState, arguments: dict) -> dict:
-        """Inject per-run context into ``decompose`` tool arguments."""
+        """注入 decompose 需要的 per-run 上下文（不改原 dict）。
+
+        - ``allow_web_search``：沿用本輪權限，不要無條件當 disabled。
+        - ``spec`` / ``max_steps``：SubAgent 的執行規格與步數上限。
+        - ``candidate_files``：planner discover 撈到的候選檔名，
+          讓每個 SubAgent 不用從零重新找檔案。
+        """
         # 讓 registry 沿用本輪的 web_search 權限，不要無條件當成 disabled
         arguments = dict(arguments)
         arguments["allow_web_search"] = state.allow_web_search
@@ -270,7 +248,22 @@ class ExecutorMixin:
     # region Special tools: submit_answer / decompose / web_search / set_base_path
 
     def _handle_submit_answer(self, state: AgentState, arguments: dict) -> dict:
-        """Handle ``submit_answer``: never finish directly, always go through reflect."""
+        """處理 ``submit_answer``：永遠不直接結束，候選答案一律送 reflect 驗證。
+
+        流程：
+        1. 取答案：``state.last_action["answer"]``（動作信封的權威值）優先，
+           沒有才用 ``arguments["answer"]``（相容舊 tool 參數）。
+        2. ``_compute_plan_done`` 判斷 plan 是否真的走完（含「聲稱 done 但
+           該步其實沒呼叫工具」的防護，見 ``step_results``）。
+        3. plan 沒走完且 ``consecutive_premature_submits`` 未達上限 →
+           回一則 ``[System reminder - plan incomplete]`` user nudge 列出還需要
+           工具資料的步驟；``answer=""``、``finished=False``、
+           ``awaiting_verification=False``、計數 +1、扣一步後**早退**。
+        4. 超過上限 → debug log 後照常走 best-effort，把答案交給 reflect。
+        5. 通過 → ``answer=...``、``finished=False``（等 reflect）、
+           ``awaiting_verification=True``、``consecutive_premature_submits=0``、
+           ``remaining_steps-1``。
+        """
         # submit_answer 是特殊工具：先設定答案，但不直接結束——
         # 必須經 reflect 驗證（correctness / 是否立基工具內容）才真正完成。
         # 若 plan 尚未走完最後一步，也不視為最終答案，nudge 回 agent 續跑。
@@ -338,12 +331,20 @@ class ExecutorMixin:
 
     @staticmethod
     def _is_ranking_question(question: str) -> bool:
-        """Heuristic for ranking/table questions that need exact local-table extraction."""
+        """排名/表格題啟發式：這類題需要本地表格的精確抽取，web_search snippet 不夠。"""
         q = (question or "").lower()
         return any(k in q for k in ("tallest", "ranking", "rank", "top 200", "top-200"))
 
     def _web_search_denial(self, state: AgentState, name: str, arguments: dict) -> str | None:
-        """Return a denial message when ``web_search`` must not run."""
+        """``web_search`` 不該執行時回傳 denial 訊息，否則回 ``None``。
+
+        兩種情況會擋：
+        1. ``state.allow_web_search`` 為 False（benchmark/本地限定模式）。
+        2. 題目是排名/表格題（``_is_ranking_question``）→ snippet 拿不到精確
+           排名，逼 agent 改用 ``file_search`` 找表格檔 + ``read_table`` 抽列。
+           例外：query 明確在找 Dewey/分類號等非排名事實仍放行。
+        其他工具一律不擋（回 ``None``）。
+        """
         # 權限檢查：如果 web_search 被禁用則跳過
         if name == "web_search" and not state.allow_web_search:  # web_search 被禁用
             return "Web search is disabled. Use `retrieve` or `file_search` to find local information."
@@ -361,10 +362,21 @@ class ExecutorMixin:
         return None
 
     def _set_base_path_gate(self, state: AgentState, tc: Any, ctx: _ToolExecContext, arguments: dict) -> bool:
-        """Enforce the ask_user consent gate for ``set_base_path``.
+        """``set_base_path`` 的使用者同意安全柵欄。
 
-        Returns True when the call must be skipped (a tool message has already
-        been appended to ``ctx.new_messages``).
+        Returns:
+            True 表示這次呼叫要跳過（已 append 對應 tool message 到
+            ``ctx.new_messages``）；False 表示放行繼續執行。
+
+        規則：
+        - 目標已是 ``ctx.file_search_path`` → 視為 no-op，回「Already at」+
+          user 提醒「目錄已正確，繼續原任務」。
+        - 需要 ``ask_user`` 同意：目標必須等於 ``state.path_confirmed_for``。
+          ``ask_user`` 工具被停用時只有 ``self.on_ask_user is None``
+          （batch/benchmark 無互動 handler）才自動確認；互動模式下即使
+          ``ask_user`` 被停用也不放行，防止繞過使用者同意。
+        - 未確認 → 設 ``ctx.blocked_base_path = target`` 並回 Security Error，
+          要求先用 ``ask_user`` 詢問。
         """
         target = str(Path(arguments.get("path", "")).expanduser().resolve())  # 解析目標路徑
         # 如果目標就是當前路徑，視為 no-op 直接放行
@@ -408,7 +420,21 @@ class ExecutorMixin:
     # region Tool invocation & post-processing
 
     async def _invoke_tool(self, name: str, arguments: dict, ctx: _ToolExecContext, question: str) -> str:
-        """Run one tool (including Langfuse span and status output) and return text."""
+        """真正執行一個工具並回傳文字結果（含 Langfuse span 與狀態輸出）。
+
+        流程：
+        1. 建 Langfuse span ``tool_{name}``（有 trace 時）。
+        2. ``ask_user`` 且有 ``on_ask_user`` handler →
+           ``_ask_user_with_path_handling``（額外追蹤路徑確認）；
+           其他工具 → ``tools.execute``（registry 會注入 ``base_path``、
+           file_search 的 ``pattern/query`` 相容、decompose 額外參數，
+           ``retrieve`` 才 lazy 建 VectorStore）。
+        3. ``tool_text`` 把 ToolResponse/str 統一成字串。
+        4. ``_maybe_append_ranking_table``：排名題的 ``file_search`` 成功時
+           自動補跑 ``read_table``。
+        5. ``span.end`` + ``on_status`` 印出 ``← name: preview``；
+           ``file_search`` 成功再印 ``_format_search_result_summary`` 摘要。
+        """
         # 在工具執行前建立 Langfuse span
         tool_span = (
             self._current_trace.span(f"tool_{name}", input={"arguments": arguments}) if self._current_trace else None
@@ -439,7 +465,18 @@ class ExecutorMixin:
         return output
 
     async def _ask_user_with_path_handling(self, arguments: dict, ctx: _ToolExecContext) -> str:
-        """Run ``ask_user`` and track path confirmations for ``set_base_path``."""
+        """執行 ``ask_user`` 並同步追蹤 ``set_base_path`` 需要的路徑確認狀態。
+
+        - ``arguments.path`` 存在：解析成絕對路徑；等於目前
+          ``file_search_path`` → 直接回 ``"ok"``（no-op）；否則真的詢問
+          使用者，並把該路徑記為 ``path_confirmed_for``。
+        - 沒有 ``path``：若問題文字含 switch/base directory/path/切換/目錄
+          等關鍵字，嘗試用 regex 抓 ``/...`` 路徑比對；提到的路徑等於目前
+          路徑 → ``"ok"``，否則照常詢問並記 ``path_confirmed_for``。
+        - 若有 ``blocked_base_path``（之前被柵欄擋下的路徑）且使用者回答
+          ``ok/yes/y/確認/是`` → 把 ``blocked_base_path`` 轉記為
+          ``path_confirmed_for`` 並清掉 blocked。
+        """
         p = arguments.get("path")
         path_confirmed_for = ctx.path_confirmed_for
         blocked_base_path = ctx.blocked_base_path
@@ -477,8 +514,14 @@ class ExecutorMixin:
         return output
 
     async def _maybe_append_ranking_table(self, output: str, name: str, ctx: _ToolExecContext, question: str) -> str:
-        """For ranking questions, auto-read the first matched table after ``file_search``."""
-        # 表格/排名題：file_search 命中後自動補讀表格，確保 agent 拿到完整排名。
+        """排名題的 ``file_search`` 成功時，自動對第一個命中檔案補跑 ``read_table``。
+
+        目的：``file_search`` 只回 snippet，排名題需要表格的完整列才能答對；
+        自動抽取可省一輪 agent 決策。條件：題目是排名題 + 工具是
+        ``file_search`` + 輸出非空/Error/``[Partial``；從輸出抓第一個
+        ``*.html/htm/txt/md`` 檔名，``read_table(path, keyword="")`` 成功就把
+        ``[Auto-extracted table]`` + 前 4000 字接在原輸出後面。
+        """
         if not (
             self._is_ranking_question(question)
             and name == "file_search"
@@ -506,7 +549,20 @@ class ExecutorMixin:
         return output
 
     def _record_tool_result(self, tc: Any, name: str, arguments: dict, output: str, ctx: _ToolExecContext) -> None:
-        """Apply side effects after a tool produced ``output``."""
+        """工具執行後的 side effect 與結果記錄（只改 ``ctx``，不直接動 state）。
+
+        - ``set_base_path`` 成功 → ``ctx.file_search_path`` 更新為新絕對路徑。
+        - ``add_to_queue`` 成功 → ``arguments.task`` 非空字串加入
+          ``ctx.input_queue``。
+        - 一律 append ``role=tool`` message（``tool_call_id``/``content``/
+          ``name``）回對話。
+        - ``retrieve`` → ``_chunks_from_output`` 拆回 ``Chunk`` 去重加入
+          ``ctx.retrieved_chunks``。
+        - ``file_search / read_file / read_table`` 成功 → 包成 ``Chunk``
+          （content 前 4000 字、metadata 記 tool+arguments）加入
+          ``retrieved_chunks``。這是讓 reflect 看得到本地檔案證據的關鍵：
+          沒收進來的話 reflect 會誤以為「沒有檢索過」而直接放行答案。
+        """
         # 動態更新工作路徑
         if name == "set_base_path" and not output.startswith("Error"):  # 路徑切換成功
             ctx.file_search_path = str(Path(arguments["path"]).expanduser().resolve())  # 更新搜尋路徑
@@ -542,12 +598,21 @@ class ExecutorMixin:
     async def _special_tool_step(
         self, state: AgentState, tc: Any, ctx: _ToolExecContext, name: str, arguments: dict
     ) -> tuple[str, dict, dict | None]:
-        """Handle tool-specific pre-invoke logic.
+        """工具專屬的前置處理（invoke 之前的分派層）。
 
-        Returns ``(status, arguments, early_update)`` where status is one of
-        ``"skip"`` (a tool message was already appended; do not invoke),
-        ``"early"`` (an early state update must be returned), or
-        ``"continue"`` (proceed to invoke with the (possibly updated) arguments).
+        依序檢查：
+        1. ``decompose``：已完成過 → append 快取結果並回 ``skip``；
+           否則注入 ``_decompose_arguments`` 的 per-run 上下文後 ``continue``。
+        2. ``submit_answer`` → ``_handle_submit_answer`` 產生 state update，
+           回 ``early``（呼叫端直接回傳，不再執行工具）。
+        3. ``_web_search_denial`` 命中 → append denial tool message，回 ``skip``。
+        4. ``set_base_path`` 被 ``_set_base_path_gate`` 擋下 → 回 ``skip``。
+        5. 其他 → ``continue``，用（可能被 decompose 更新過的）arguments 繼續。
+
+        Returns:
+            ``(status, arguments, early_update)``：``status`` 為 ``"skip"``
+            （tool message 已 append，不執行）、``"early"``（early_update 是
+            要直接回傳的 state update）、``"continue"``（放行 invoke）。
         """
         if name == "decompose":
             done_output = self._decompose_completed_output(ctx.new_messages)
@@ -570,10 +635,19 @@ class ExecutorMixin:
         return "continue", arguments, None
 
     async def _run_tool_call(self, state: AgentState, tc: Any, ctx: _ToolExecContext) -> dict | None:
-        """Run pre-checks, invoke one tool, and record its result.
+        """單一 tool_call 的完整流程：前置檢查 → 特殊工具分派 → 執行 → 記錄。
 
-        Returns an early state update for ``submit_answer``; otherwise mutates
-        ``ctx`` and returns None.
+        依序：``_tool_call_name_args`` 解析名稱（無名稱跳過）→
+        ``spec.is_tool_enabled`` 停用檢查 → debug log →
+        ``_parse_tool_arguments``（JSON 錯誤回 tool message）→
+        ``on_status`` 狀態顯示 → ``_should_block_repeat`` 重複防護 →
+        ``_special_tool_step`` 分派（``skip`` 跳過 / ``early`` 直接回傳
+        state update / ``continue`` 繼續）→ ``_invoke_tool`` 執行 →
+        ``_record_tool_result`` side effect + evidence 收集。
+
+        Returns:
+            ``submit_answer`` 的 early state update；其他情況 mutate ``ctx``
+            並回 ``None``。
         """
         name, raw_args = self._tool_call_name_args(tc)
         if not name:

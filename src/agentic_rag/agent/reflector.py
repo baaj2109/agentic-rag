@@ -26,6 +26,12 @@ def _parse_reflect_json(content: str) -> dict | None:
       1. JSON code fence (`````json...`````) — fastest path.
       2. Brace-counting extraction of any ``{...}`` block from the string.
     Returns parsed dict or *None*.
+
+    Args:
+        content: The content to parse.
+
+    Returns:
+        The parsed dict or *None*.
     """
     m = re.search(r"```(?:json)?\s*\n(.*?)\n```", content, re.DOTALL)
     if m:
@@ -251,6 +257,15 @@ def _scores_to_verdict(scores: dict) -> tuple[str, str]:
 
 class ReflectorMixin:
     async def _reflect(self, state: AgentState) -> dict:
+        """
+        Reflect on the answer and determine if it is sufficient.
+
+        Args:
+            state: The current state of the agent.
+
+        Returns:
+            A dictionary containing the reflection result.
+        """
         self._debug_log("reflect", {"message": state.messages, "answer": state.answer, "finished": state.finished}, {})
 
         if self.on_status:
@@ -459,6 +474,13 @@ class ReflectorMixin:
         尤其 auto_decompose 的 combine 可能在 SubAgent 已找到線索時仍輸出
         ``not confirmed``；這裡把它退回讓 agent 用本地檔案補完缺的環節。
         未命中 ``_UNCERTAIN_ANSWER_RE`` 回傳 ``None``。
+
+        Args:
+            state: The current state of the agent.
+            candidate_answer: The answer to verify.
+
+        Returns:
+            A dictionary containing the reflection result or None.
         """
         if not _UNCERTAIN_ANSWER_RE.search(candidate_answer or ""):
             return None
@@ -483,6 +505,15 @@ class ReflectorMixin:
         - DSPy 且判定 sufficient → ``early_return`` 是直接接受的 update，``content=""``。
         - DSPy 判定不足 → ``content="INSUFFICIENT: <feedback>"``，交給下游 parse。
         - 傳統 LLM → ``content`` 是 LLM 原始輸出，``reflect_span`` 供 parse 時 end。
+
+        Args:
+            state: The current state of the agent.
+            question: The original user question.
+            candidate_answer: The answer to verify.
+            chunks_text: The retrieved chunks to verify against.
+
+        Returns:
+            A tuple containing the reflection result, reflect span, and early return.
         """
         if settings.dspy_enabled:
             from agentic_rag.dspy_module import DSPyReflector
@@ -523,6 +554,13 @@ class ReflectorMixin:
         把 ``[Self-Reflection Review]`` feedback 以 system message append 進
         ``messages``，讓 agent 下一輪看到原因並改進；同時累計
         ``reflect_failures`` 與扣 ``remaining_steps``。
+
+        Args:
+            state: The current state of the agent.
+            feedback: The feedback to append to the messages.
+
+        Returns:
+            A dictionary containing the reflection result.
         """
         new_messages = list(state.messages)
         new_messages.append(

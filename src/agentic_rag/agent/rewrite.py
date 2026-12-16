@@ -294,6 +294,19 @@ async def _judge_rewrite_rescue(
     """verify 模式下請 LLM 裁判仲裁 heuristic 違規；認為等價則回傳改寫供保留。
 
     只在「還有下一次機會」時才花裁判成本：最後一輪必然要退回，裁判無從改變結果。
+
+    Args:
+        question: The original question.
+        rewritten: The rewritten question.
+        violations: The violations.
+        history: The history.
+        verify_mode: The verify mode.
+        llm: The LLM client.
+        on_verify: The on_verify callback.
+        is_final_attempt: Whether this is the final attempt.
+
+    Returns:
+        The rewritten question if it is equivalent, otherwise None.
     """
     if verify_mode != "verify" or is_final_attempt:
         return None
@@ -308,7 +321,17 @@ async def _judge_rewrite_rescue(
 async def _rewrite_fallback(
     question: str, attempts: int, last_violations: list[str], on_verify: Callable[[str], Awaitable[None]] | None
 ) -> str:
-    """全部嘗試都被擋下 → 回報並退回原問題（永遠是合法查詢）。"""
+    """全部嘗試都被擋下 → 回報並退回原問題（永遠是合法查詢）。
+
+    Args:
+        question: The original question.
+        attempts: The number of attempts.
+        last_violations: The last violations.
+        on_verify: The on_verify callback.
+
+    Returns:
+        The original question.
+    """
     if on_verify:
         await on_verify(
             f"Rewrite rejected after {attempts} attempt(s), using the original question "

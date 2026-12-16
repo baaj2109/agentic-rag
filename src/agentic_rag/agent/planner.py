@@ -44,6 +44,13 @@ def _collect_content_hits(
     每個關鍵詞取前 3 名檔案；內容命中與「檔名直接命中」合併計分。
     檔名命中很重要：FRAMES 題常用間接描述（例如 "the tapestry"），
     內容關鍵字抽不到，但檔名 Bayeux_Tapestry.html 能直接對上。
+
+    Args:
+        outputs: A list of tuples containing the keyword and the output from file_search.
+        weight_by_term: A dictionary containing the weight for each keyword.
+
+    Returns:
+        A tuple containing the file terms and file weights.
     """
     file_terms: dict[str, set[str]] = {}
     file_weights: dict[str, float] = {}
@@ -69,7 +76,13 @@ def _collect_content_hits(
 def _merge_filename_hits(
     filename_hits: dict[str, tuple[float, list[str]]], file_terms: dict[str, set[str]], file_weights: dict[str, float]
 ) -> None:
-    """把「檔名直接命中」的加權分數與命中詞併入 ``file_terms``/``file_weights``。"""
+    """把「檔名直接命中」的加權分數與命中詞併入 ``file_terms``/``file_weights``。
+
+    Args:
+        filename_hits: A dictionary containing the filename hits.
+        file_terms: A dictionary containing the file terms.
+        file_weights: A dictionary containing the file weights.
+    """
     for fname, (score, matched) in filename_hits.items():
         for term in matched:
             file_terms.setdefault(fname, set()).add(term)
@@ -83,6 +96,14 @@ def _rank_discovered_files(
 
     Weighted score is primary: a filename phrase hit (e.g. "Pope Paul II")
     is much stronger evidence than accumulating many generic unigram hits.
+
+    Args:
+        file_terms: A dictionary containing the file terms.
+        file_weights: A dictionary containing the file weights.
+        limit: The maximum number of files to return.
+
+    Returns:
+        A list of file paths.
     """
     ranked = sorted(
         file_terms.items(), key=lambda item: (file_weights.get(item[0], 0.0), len(item[1]), -len(item[0])), reverse=True

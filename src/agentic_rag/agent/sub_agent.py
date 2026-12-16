@@ -138,6 +138,14 @@ class SubAgent:  # 單一子問題的迷你 agent
 
         回傳 ``(new_api_errors, abort)``；連續失敗 >=2 時 ``abort`` 是要直接
         回傳的錯誤字串，否則為 ``None``（呼叫端補 retry 訊息後 continue）。
+
+        Args:
+            content: The content from the LLM.
+            api_errors: The number of API errors.
+            max_steps: The maximum number of steps.
+
+        Returns:
+            A tuple of (new_api_errors, abort).
         """
         api_errors += 1  # 增加錯誤計數
         await self._status(f"  ! LLM error ({api_errors}/{max_steps}): {content[:160]}")  # 回報錯誤
@@ -177,6 +185,15 @@ class SubAgent:  # 單一子問題的迷你 agent
         append 一次，且每個 tool_call 都要有對應的 tool 回覆，否則 OpenAI
         相容 API 會因訊息序列不合法而報錯。``submit_answer`` 不在 registry，
         只回駁回訊息；其餘工具真的執行，成功輸出會收進 ``self.evidence``。
+
+        Args:
+            result: The result from the model.
+            tool_calls: The tool calls to execute.
+            rejected: The rejected tool calls.
+            messages: The messages to append to.
+
+        Returns:
+            None
         """
         messages.append(result.model_dump())  # 附加 assistant 訊息
         for tc in tool_calls:
@@ -214,6 +231,14 @@ class SubAgent:  # 單一子問題的迷你 agent
         - 不可用文字（思考/頻道殘留）→ append assistant + user 催促用工具，回 ``None``。
         - 短且可用（<=30 詞）→ 視為最終答案，回傳 content。
         - 長文字 → append assistant + user 催促用工具，回 ``None``。
+
+        Args:
+            result: The result from the model.
+            content: The content from the result.
+            messages: The messages to append to.
+
+        Returns:
+            The content if it's a usable answer, otherwise None.
         """
         if not self._is_usable_answer(content):  # 非答案文字
             await self._status(f"  ! non-answer text ({content[:60]!r}) — forcing a tool call")
