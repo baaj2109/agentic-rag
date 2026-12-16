@@ -8,6 +8,7 @@ from agentic_rag.agent.graph_spec import GraphSpec, apply_tool_policy, resolve_s
 from agentic_rag.agent.tools.registry import ToolRegistry
 from agentic_rag.agent.tools.response import tool_text
 from agentic_rag.llm.client import LLMClient
+from agentic_rag.agent.sub_agent_runner import run_sub_agent
 from agentic_rag.utils import parse_json_loose
 
 # 思考型模型（qwen3.5 / gemma / gpt-oss 系）有時把 channel 標記或推理片段
@@ -115,78 +116,9 @@ class SubAgent:  # 單一子問題的迷你 agent
             return False
         return True  # 可用答案
 
-    async def run(self, question: str, max_steps: int = 10, known_facts: str = "") -> str:  # 執行子代理
-        """Run a mini agent session to answer a single sub-question.
-
-        Uses the full SYSTEM_PROMPT and tools, just like the original agent.
-        This preserves understanding of domain-specific terms (e.g. "holder"
-        in football = defending champion, not host).
-
-        Args:
-            question: The sub-question to answer.
-            max_steps: Maximum LLM calls before giving up.
-            known_facts: Answers already collected from earlier sub-questions.
-                Supplied when a placeholder in *question* could not be filled,
-                so the sub-agent can bridge the gap instead of failing outright.
-
-        Returns:
-            The answer string, or an error/empty message.
-
-        Workflow（每步）：
-        1. ``llm.generate`` 取得回覆。
-        2. ``[LLM API error`` → ``_api_error_step`` 計數；連續兩次失敗直接回傳錯誤。
-        3. 有 ``tool_calls`` → ``_submit_answer_result`` 先檢查 submit_answer
-           （可用答案直接回傳；不可用記進 ``rejected``），再 ``_run_tool_calls``
-           依序 append assistant + 各 tool 結果（順序不可換，否則 API 報錯），
-           成功的 file 工具輸出收進 ``self.evidence``（上限 12 則、每則 1200 字）。
-        4. 只有文字 → ``_handle_text_only``：短可用文字視為答案；其餘 append
-           assistant + user 催促繼續用工具。
-        5. 什麼都沒有 → append user 提示 ``submit_answer``。
-        6. ``max_steps`` 用盡 → ``_fallback_answer`` 從最後 assistant 訊息回退。
-        """
-        await self._status(f"Starting: {question[:80]}...")  # 回報開始
-
-        messages: list[dict] = [  # 訊息歷史
-            {"role": "system", "content": self._system_prompt},
-            {"role": "user", "content": self._user_content(question, known_facts)},
-        ]
-        self.evidence = []  # 重置本次子問題的證據
-        tool_defs = self._tool_defs  # 工具定義
-        api_errors = 0  # API 錯誤計數
-
-        for step in range(max_steps):  # 步驟迴圈
-            result = await self.llm.generate(messages, tools=tool_defs)  # 呼叫 LLM
-            content = (result.text or "").strip()  # 取得內容
-            tool_calls = result.tool_calls  # 工具呼叫
-
-            if content.startswith("[LLM API error"):  # API 錯誤
-                api_errors, abort = await self._api_error_step(content, api_errors, max_steps)
-                if abort is not None:  # 連續失敗兩次：再重試只是燒步數，直接回報失敗
-                    return abort
-                messages.append(  # 提示重試
-                    {"role": "user", "content": "The previous call failed. Try again with a valid tool call."}
-                )
-                continue  # 繼續下一步
-
-            # Agent called tools — 先檢查 submit_answer，再執行其餘工具
-            if tool_calls:  # 有工具呼叫
-                answer, rejected = await self._submit_answer_result(tool_calls)
-                if answer is not None:  # submit_answer 給了可用答案 → 直接回傳
-                    return answer
-                await self._run_tool_calls(result, tool_calls, rejected, messages)
-                continue
-
-            # No tool call but has text — agent might be done
-            if content:  # 有文字回覆
-                answer = await self._handle_text_only(result, content, messages)
-                if answer is not None:  # 短且可用的文字視為最終答案
-                    return answer
-                continue
-
-            # Neither tool call nor text — prompt again
-            messages.append({"role": "user", "content": "Call submit_answer with your answer."})  # 提示提交答案
-
-        return self._fallback_answer(messages)  # 步數用盡：從最後 assistant 訊息回退
+    async def run(self, question: str, max_steps: int = 10, known_facts: str = "") -> str:
+        """Run a mini agent session to answer a single sub-question."""
+        return await run_sub_agent(self, question, max_steps, known_facts)
 
     # region SubAgent Helpers
     @staticmethod
