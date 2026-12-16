@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
@@ -46,3 +47,29 @@ def retry(
         return wrapper
 
     return decorator
+
+
+def parse_json_loose(raw: Any) -> dict[str, Any]:
+    """Parse a tool-argument payload into a dict, tolerating malformed input.
+
+    Accepts a dict (returned as-is, shallow-copied), a JSON string, or
+    ``None``/empty. Returns ``{}`` on any parse failure or non-object result,
+    so callers can treat the result uniformly.
+    """
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not raw:
+        return {}
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+        return {}
+    try:
+        parsed = json.loads(str(raw))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}

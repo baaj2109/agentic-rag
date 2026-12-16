@@ -175,20 +175,17 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             self._debug_log(name, {"skipped": True, "bypass": bypass}, {})
             if bypass == "plan_reset":
                 # planner 停用：清空計畫，讓 agent 直接用自己的推理走迴圈
-                return self._build_state_update(
-                    state,
-                    {
-                        "plan": [],
-                        "plan_index": 0,
-                        "step_results": [],
-                        "current_step_worked": False,
-                        "last_plan_hash": "",
-                    },
-                )
+                return {
+                    "plan": [],
+                    "plan_index": 0,
+                    "step_results": [],
+                    "current_step_worked": False,
+                    "last_plan_hash": "",
+                }
             if bypass == "accept_answer":
                 # reflect 停用：不做二次驗證，有答案就直接收
                 if state.answer and not state.finished:
-                    return self._build_state_update(state, {"finished": True, "awaiting_verification": False})
+                    return {"finished": True, "awaiting_verification": False}
             return {}
 
         return _skipped
@@ -271,23 +268,6 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         else:
             AgentGraph._checkpointer = MemorySaver()
         return AgentGraph._checkpointer
-
-    def _build_state_update(self, state: AgentState, updates: dict) -> dict:
-        """將節點回傳的 updates 合併成 LangGraph 可接受的 dict。
-
-        資料流：各節點（planner/agent/execute_tool/reflect）回傳部分欄位更新，
-        LangGraph 會將這些欄位 merge 回 AgentState。此方法負責：
-        1. 驗證更新欄位是否合法（避免 typo）。
-        2. 保留既有欄位（未更新的欄位維持原值）。
-        """
-        # 驗證更新欄位是否合法：直接從 AgentState 的欄位定義推導，避免手動維護 allow-list
-        allowed = set(AgentState.model_fields.keys())
-        unknown = set(updates) - allowed
-        if unknown:
-            self._debug_log("state_update", {}, {"unknown_fields": list(unknown)})
-        self._debug_log("state_update", {"fields": list(updates.keys())}, updates)
-        return updates
-
     def _format_history(self, messages: list[dict]) -> str:
         """Format a list of chat messages into a readable string for compaction.
 
@@ -450,15 +430,12 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 }
             ],
         }
-        return self._build_state_update(
-            state,
-            {
-                "messages": list(state.messages) + [assistant_msg],
-                "answer": best_effort,
-                "awaiting_verification": True,
-                "last_action": envelope,
-            },
-        )
+        return {
+            "messages": list(state.messages) + [assistant_msg],
+            "answer": best_effort,
+            "awaiting_verification": True,
+            "last_action": envelope,
+        }
 
     @staticmethod
     def _append_queued_task(state: AgentState, messages: list[dict]) -> None:
@@ -839,7 +816,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             system_hash,
             new_plan_hash,
         )
-        return self._build_state_update(state, update)
+        return update
 
     def _route(self, state: AgentState) -> str:
         """Route from the agent node to either tool execution or termination.
@@ -1135,10 +1112,8 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             await self.on_status("Combining sub-answers...")
         combined_answer = await self._combine_decomposed(decompose_result, state.question)
         self._debug_log("auto_decompose_combined", {}, {"combined_answer": combined_answer})
-        return self._build_state_update(
-            state,
-            {
-                "auto_decompose_count": state.auto_decompose_count + 1,
+        return {
+            "auto_decompose_count": state.auto_decompose_count + 1,
                 "messages": [
                     {
                         "role": "tool",
@@ -1152,8 +1127,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 "plan_index": new_index,
                 "remaining_steps": state.remaining_steps - 1,
                 "retrieved_chunks": list(state.retrieved_chunks or []) + evidence_chunks,
-            },
-        )
+            }
 
     async def _combine_decomposed(self, decompose_result: "DecomposeOutput", question: str) -> str:
         """Combine decomposed sub-answers into a final answer using structured output.

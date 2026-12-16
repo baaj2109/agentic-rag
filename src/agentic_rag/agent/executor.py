@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agentic_rag.agent.tools.response import tool_text
+from agentic_rag.utils import parse_json_loose
 from agentic_rag.models.schemas import AgentState, Chunk
 
 
@@ -119,18 +120,15 @@ class ExecutorMixin:
             early_update = await self._run_tool_call(state, tc, ctx)
             if early_update is not None:
                 return early_update
-        return self._build_state_update(
-            state,
-            {
-                "messages": ctx.new_messages,
-                "retrieved_chunks": ctx.retrieved_chunks,
-                "remaining_steps": state.remaining_steps - 1,
-                "file_search_path": ctx.file_search_path,
-                "input_queue": ctx.input_queue,
-                "path_confirmed_for": ctx.path_confirmed_for,
-                "blocked_base_path": ctx.blocked_base_path,
-            },
-        )
+        return {
+            "messages": ctx.new_messages,
+            "retrieved_chunks": ctx.retrieved_chunks,
+            "remaining_steps": state.remaining_steps - 1,
+            "file_search_path": ctx.file_search_path,
+            "input_queue": ctx.input_queue,
+            "path_confirmed_for": ctx.path_confirmed_for,
+            "blocked_base_path": ctx.blocked_base_path,
+        }
 
     # region Direct response (no tool calls)
 
@@ -142,18 +140,15 @@ class ExecutorMixin:
         # 檢查是否為 filler 回應（非真正的答案，如路徑確認等）
         filler_keywords = ["ready to proceed", "base directory", "already set", "how can i help", "correct directory"]
         if any(kw in content.lower() for kw in filler_keywords) and state.question and not state.answer:
-            return self._build_state_update(
-                state,
-                {
-                    "messages": list(state.messages)
-                    + [
-                        {
-                            "role": "user",
-                            "content": "You did NOT answer the question yet. Continue — use file_search to find relevant files and read_file to examine them.",
-                        }
-                    ]
-                },
-            )
+            return {
+                "messages": list(state.messages)
+                + [
+                    {
+                        "role": "user",
+                        "content": "You did NOT answer the question yet. Continue — use file_search to find relevant files and read_file to examine them.",
+                    }
+                ]
+            }
         return {"answer": content, "finished": False, "awaiting_verification": True}
 
     # endregion
@@ -184,19 +179,35 @@ class ExecutorMixin:
 
     def _parse_tool_arguments(self, raw_args: Any, name: str) -> tuple[dict | None, str | None]:
         """Parse tool arguments; returns ``(arguments, error_message)``."""
-        try:
-            if not raw_args:
-                raw_args = "{}"  # 空參數預設為空物件
-            arguments = raw_args if isinstance(raw_args, dict) else json.loads(raw_args)  # 解析 JSON 參數
-            if not isinstance(arguments, dict):
-                raise ValueError("arguments must be a JSON object")
-            return arguments, None
-        except (json.JSONDecodeError, TypeError, ValueError) as e:  # JSON 解析失敗
-            self._debug_log("execute_tool", {}, {"error": f"JSON decode error: {e}"})
+        if not raw_args:
+            raw_args = "{}"  # 空參數預設為空物件
+
+        if isinstance(raw_args, str):
+            try:
+                parsed = json.loads(raw_args)
+            except (json.JSONDecodeError, TypeError, ValueError) as e:
+                self._debug_log("execute_tool", {}, {"error": f"JSON decode error: {e}"})
+                return None, (
+                    f"Error: Invalid JSON arguments for tool '{name}'. Please provide a valid JSON object. "
+                    f"Error detail: {e}"
+                )
+            if not isinstance(parsed, dict):
+                return None, (
+                    f"Error: Invalid JSON arguments for tool '{name}'. Please provide a valid JSON object. "
+                    f"Error detail: arguments must be a JSON object"
+                )
+            return parsed, None
+
+        if isinstance(raw_args, dict):
+            return dict(raw_args), None
+
+        arguments = parse_json_loose(raw_args)
+        if not isinstance(arguments, dict):
             return None, (
                 f"Error: Invalid JSON arguments for tool '{name}'. Please provide a valid JSON object. "
-                f"Error detail: {e}"
+                f"Error detail: arguments must be a JSON object"
             )
+        return arguments, None
 
     def _repeat_call_count(self, state: AgentState, name: str, arguments: dict) -> int:
         """Count previous identical calls, including the current one in ``state.messages``."""
@@ -300,18 +311,15 @@ class ExecutorMixin:
                     "consecutive": state.consecutive_premature_submits + 1,
                 },
             )
-            return self._build_state_update(
-                state,
-                {
-                    "messages": list(state.messages)
-                    + [{"role": "user", "content": "[System reminder - plan incomplete] " + nudge}],
-                    "answer": "",
-                    "finished": False,
-                    "awaiting_verification": False,
-                    "consecutive_premature_submits": state.consecutive_premature_submits + 1,
-                    "remaining_steps": state.remaining_steps - 1,
-                },
-            )
+            return {
+                "messages": list(state.messages)
+                + [{"role": "user", "content": "[System reminder - plan incomplete] " + nudge}],
+                "answer": "",
+                "finished": False,
+                "awaiting_verification": False,
+                "consecutive_premature_submits": state.consecutive_premature_submits + 1,
+                "remaining_steps": state.remaining_steps - 1,
+            }
         if state.plan and not plan_done:
             self._debug_log(
                 "execute_tool",
@@ -326,7 +334,7 @@ class ExecutorMixin:
             "remaining_steps": state.remaining_steps - 1,
         }
         self._debug_log("execute_tool", {"action": "submit_pending_verify"}, {"answer_len": len(answer)})
-        return self._build_state_update(state, result)
+        return result
 
     @staticmethod
     def _is_ranking_question(question: str) -> bool:

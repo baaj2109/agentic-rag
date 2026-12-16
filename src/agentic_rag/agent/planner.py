@@ -283,7 +283,7 @@ class PlannerMixin:
         self._debug_log("discover", {"candidate_files": top}, {})
         if top and self.on_status:
             await self.on_status("Candidate files: " + ", ".join(top[:5]))
-        return self._build_state_update(state, {"candidate_files": top})
+        return {"candidate_files": top}
 
     def _discover_setup(self, state: AgentState) -> tuple[str, str, list[str]] | None:
         """discover 前置檢查；不需執行時回傳 ``None``，否則回傳 ``(search_path, text, keywords)``。"""
@@ -328,10 +328,7 @@ class PlannerMixin:
         # 這類輸入抽不出可檢索關鍵字，重新規劃只會產生雜訊。
         if self._is_trivial_input(state.rewritten_question or state.question):
             self._debug_log("plan", {"skipped": "trivial input"}, {})
-            return self._build_state_update(
-                state,
-                {"plan": [], "plan_index": 0, "step_results": [], "current_step_worked": False, "last_plan_hash": ""},
-            )
+            return {"plan": [], "plan_index": 0, "step_results": [], "current_step_worked": False, "last_plan_hash": ""}
 
         if self.on_status:
             await self.on_status("Agent planning...")
@@ -369,7 +366,7 @@ class PlannerMixin:
         }
         if discovered:
             update.update(discovered)
-        return self._build_state_update(state, update)
+        return update
 
     def _plan_context(self, state: AgentState) -> str:
         """組裝重規劃上下文：已完成步驟清單 + 「前一版計畫不夠」提示。"""

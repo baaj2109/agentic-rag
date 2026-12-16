@@ -4,7 +4,6 @@ import re
 import subprocess
 from pathlib import Path
 
-from agentic_rag.agent.tools.response import ToolResponse
 from agentic_rag.config import settings
 
 # file_search 的關鍵字抽取停用詞：過濾掉無實質語意的常見詞，
@@ -125,12 +124,12 @@ def _clean_pattern(pattern: str) -> str:  # 清理並抽取核心搜尋關鍵字
     return pattern
 
 
-def _validate_pattern(pattern: str) -> ToolResponse | None:
+def _validate_pattern(pattern: str) -> str | None:
     """檢查 pattern 長度 / alternation 數 / 括號巢狀深度，違規回傳 error response。"""
     if len(pattern) > 200:
-        return ToolResponse.error("Search pattern too long (max 200 chars).", error_code="PATTERN_TOO_LONG")
+        return "[Tool Error] Search pattern too long (max 200 chars)."
     if pattern.count("|") > 10:
-        return ToolResponse.error("Too many alternations in regex pattern.", error_code="PATTERN_TOO_COMPLEX")
+        return "[Tool Error] Too many alternations in regex pattern."
 
     depth = 0
     max_depth = 0
@@ -141,7 +140,7 @@ def _validate_pattern(pattern: str) -> ToolResponse | None:
         elif char == ")":
             depth -= 1
     if max_depth > 5:
-        return ToolResponse.error("Regex pattern too complex (nested depth > 5).", error_code="PATTERN_TOO_COMPLEX")
+        return "[Tool Error] Regex pattern too complex (nested depth > 5)."
     return None
 
 
@@ -179,7 +178,7 @@ def _run_rg(cmd: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=30)
 
 
-def _count_matches(pattern: str, search_path: Path) -> tuple[list[tuple[str, int]] | None, ToolResponse | None]:
+def _count_matches(pattern: str, search_path: Path) -> tuple[list[tuple[str, int]] | None, str | None]:
     """先跑 ``--count-matches`` 統計每檔匹配數。
 
     回傳 ``(file_counts, None)`` 或 ``(None, error_response)``；
@@ -188,19 +187,16 @@ def _count_matches(pattern: str, search_path: Path) -> tuple[list[tuple[str, int
     try:
         count_result = _run_rg(_rg_args(pattern, search_path, ["--count-matches"]))
     except subprocess.TimeoutExpired:
-        return None, ToolResponse.error("Search timed out after 30 seconds.", error_code="TIMEOUT")
+        return None, "[Tool Error] Search timed out after 30 seconds."
     except FileNotFoundError:
-        return None, ToolResponse.error(
-            "ripgrep (rg) is not installed. Install it with: brew install ripgrep", error_code="NOT_INSTALLED"
-        )
+        return None, "[Tool Error] ripgrep (rg) is not installed. Install it with: brew install ripgrep"
 
     if count_result.returncode == 1 and not count_result.stdout:
-        return None, ToolResponse.partial(
-            f"[FILE SEARCH] No matches found for '{pattern}'. "
+        return None, (
+            f"[Partial Result] [FILE SEARCH] No matches found for '{pattern}'. "
             f"Call list_files() with NO argument to list the exact filenames, "
             f"pick the article that matches your target entity, then retry with a keyword derived from THAT filename "
-            f"(usually the person's name). Do NOT pass a phrase or a subdirectory as the argument.",
-            error_code="NO_MATCHES",
+            f"(usually the person's name). Do NOT pass a phrase or a subdirectory as the argument."
         )
 
     file_counts: list[tuple[str, int]] = []
@@ -241,7 +237,7 @@ def _build_summary(pattern: str, file_counts: list[tuple[str, int]], search_path
     return summary
 
 
-def _detail_output(pattern: str, search_path: Path, summary: str) -> tuple[str | None, ToolResponse | None]:
+def _detail_output(pattern: str, search_path: Path, summary: str) -> tuple[str | None, str | None]:
     """取得含上下文（``--context 2``）的詳細搜尋結果。
 
     回傳 ``(output, None)``；逾時回傳 ``(None, partial_response)``。
@@ -250,7 +246,7 @@ def _detail_output(pattern: str, search_path: Path, summary: str) -> tuple[str |
         detail_result = _run_rg(_rg_args(pattern, search_path, ["--line-number", "--context", "2"]))
         return detail_result.stdout, None
     except subprocess.TimeoutExpired:
-        return None, ToolResponse.partial(summary + "\n\n(detail timed out, try a more specific search pattern)")
+        return None, "[Partial Result] " + summary + "\n\n(detail timed out, try a more specific search pattern)"
 
 
 def _shorten_line(line: str, search_path_s: str) -> str:
@@ -309,7 +305,7 @@ def _compact_detail_output(output: str, pattern: str, search_path: Path) -> str:
     return _strip_html_lines(compact_output)
 
 
-async def file_search(pattern: str, base_path: str | None = None, **_kwargs: object) -> ToolResponse:
+async def file_search(pattern: str, base_path: str | None = None, **_kwargs: object) -> str:
     """Search file contents with ripgrep, supports regex and glob filtering.
 
     流程：清理/抽取 pattern → 路徑與 pattern 安全檢查 → ``--count-matches``
@@ -325,16 +321,15 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
     search_path = Path(base_path or settings.file_search_path).expanduser().resolve()  # 解析搜尋根目錄
     root = search_path
     if not search_path.exists():  # 檢查路徑是否存在
-        return ToolResponse.error(f"Search path '{search_path}' does not exist.", error_code="PATH_NOT_FOUND")
+        return f"[Tool Error] Search path '{search_path}' does not exist."
 
     pattern = _clean_pattern(pattern)
 
     # 安全檢查：確保搜尋路徑未超出根目錄
     if not str(search_path).startswith(str(root) + "/") and search_path != root:
-        return ToolResponse.error(
-            f"Search path is outside the current base search path ({root}). "
-            f"If you want to search this directory, please call `set_base_path(path='{search_path}')` first.",
-            error_code="PATH_VIOLATION",
+        return (
+            f"[Tool Error] Search path is outside the current base search path ({root}). "
+            f"If you want to search this directory, please call `set_base_path(path='{search_path}')` first."
         )
 
     invalid = _validate_pattern(pattern)
@@ -353,8 +348,8 @@ async def file_search(pattern: str, base_path: str | None = None, **_kwargs: obj
 
     if len(output) > _COMPACT_LIMIT:  # 結果過長時壓縮
         compact_output = _compact_detail_output(output, pattern, search_path)
-        return ToolResponse.partial(summary + "\n\n" + compact_output)
+        return "[Partial Result] " + summary + "\n\n" + compact_output
 
     shortened = _shorten_paths(output, str(search_path))  # 縮短路徑前綴
     shortened = _strip_html_lines(shortened)  # 移除 HTML 標籤
-    return ToolResponse.success(summary + "\n\n" + shortened, data={"match_count": len(file_counts or [])})
+    return summary + "\n\n" + shortened

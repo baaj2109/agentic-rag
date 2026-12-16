@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Awaitable, Callable
 
@@ -9,6 +8,7 @@ from agentic_rag.agent.graph_spec import GraphSpec, apply_tool_policy, resolve_s
 from agentic_rag.agent.tools.registry import ToolRegistry
 from agentic_rag.agent.tools.response import tool_text
 from agentic_rag.llm.client import LLMClient
+from agentic_rag.utils import parse_json_loose
 
 # 思考型模型（qwen3.5 / gemma / gpt-oss 系）有時把 channel 標記或推理片段
 # 當成 content 回傳；這些不是答案，不能當成 sub-question 的結果。
@@ -224,11 +224,7 @@ class SubAgent:  # 單一子問題的迷你 agent
         for tc in tool_calls:
             if tc.name != "submit_answer":  # submit_answer 不是真工具
                 continue
-            try:
-                raw_args = tc.arguments
-                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-            except json.JSONDecodeError:
-                args = {}
+            args = parse_json_loose(tc.arguments)
             answer = (args.get("answer") or "").strip()
             if self._is_usable_answer(answer):  # 答案可用
                 await self._status(f"Answer: {answer[:100]}")  # 回報答案
@@ -262,10 +258,7 @@ class SubAgent:  # 單一子問題的迷你 agent
                     }
                 )
                 continue
-            try:
-                args = json.loads(tc.arguments) if isinstance(tc.arguments, str) else (tc.arguments or {})
-            except json.JSONDecodeError:
-                args = {}
+            args = parse_json_loose(tc.arguments)
             await self._status(f"  ↳ {tc.name}({str(args)[:120]})")  # 回報呼叫
             try:
                 resp = await self.tools.execute(tc.name, args, file_search_path=self.file_search_path)  # 執行
