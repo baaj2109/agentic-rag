@@ -143,14 +143,6 @@ def test_agent_state_plan_hash_fields_custom():
     assert state.last_system_content_hash == "def456"
 
 
-def test_build_state_update_accepts_plan_hash_fields():
-    graph = AgentGraph()
-    state = AgentState(question="test")
-    update = graph._build_state_update(state, {"last_plan_hash": "hash1", "last_system_content_hash": "hash2"})
-    assert update["last_plan_hash"] == "hash1"
-    assert update["last_system_content_hash"] == "hash2"
-
-
 def test_plan_clears_plan_hash():
     graph = AgentGraph()
     state = AgentState(

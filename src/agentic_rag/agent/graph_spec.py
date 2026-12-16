@@ -223,26 +223,29 @@ class GraphSpec(BaseModel):  # 圖規格：控制哪些節點/工具啓用及各
         Collections are unioned for ``disabled_nodes``/``disabled_tools`` so a
         profile can only ever add restrictions; scalars are overridden.
         """
-        data = self.model_dump()  # 當前規格轉爲字典作爲基礎
-        data["disabled_nodes"] = set(self.disabled_nodes)  # 轉爲可變集合以便合併
-        data["disabled_tools"] = set(self.disabled_tools)  # 轉爲可變集合以便合併
-        for other in (*others, kwargs or None):  # 依次疊加每個覆蓋層
+        data = self.model_dump()
+        data["disabled_nodes"] = set(self.disabled_nodes)
+        data["disabled_tools"] = set(self.disabled_tools)
+
+        overlays = list(others)
+        if kwargs:
+            overlays.append(kwargs)
+
+        for other in overlays:
             if other is None:
-                continue  # 跳過 None
-            patch = other.model_dump() if isinstance(other, GraphSpec) else dict(other)  # 統一爲字典
+                continue
+            patch = other.model_dump() if isinstance(other, GraphSpec) else dict(other)
             for key in ("disabled_nodes", "disabled_tools"):
-                # Collections only ever grow: an empty overlay must not erase
-                # restrictions inherited from an earlier layer.
-                extra = _as_name_set(patch.get(key))  # 解析覆蓋層中的集合
+                extra = _as_name_set(patch.get(key))
                 if extra:
-                    data[key] = set(data.get(key) or set()) | extra  # 集合只增不減（並集）
-                data.setdefault(key, set())  # 確保字段存在
+                    data[key] = set(data.get(key) or set()) | extra
+                data.setdefault(key, set())
             for key, value in patch.items():
                 if key in ("disabled_nodes", "disabled_tools"):
-                    continue  # 集合字段已處理，跳過
+                    continue
                 if value is not None:
-                    data[key] = value  # 標量字段直接覆蓋
-        return GraphSpec.model_validate(data)  # 校驗並返回新規格
+                    data[key] = value
+        return GraphSpec.model_validate(data)
 
     def describe(self) -> str:  # 供 CLI 使用的單行摘要
         """One-line-per-setting summary for the CLI."""

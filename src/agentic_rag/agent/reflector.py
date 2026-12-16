@@ -436,15 +436,12 @@ class ReflectorMixin:
 
     def _accept_without_reflect(self, state: AgentState, candidate_answer: str) -> dict:
         """不需 LLM reflect 就直接接受答案的統一 update（best-effort / path switch / 無證據）。"""
-        return self._build_state_update(
-            state,
-            {
-                "answer": candidate_answer,
-                "finished": True,
-                "reflect_failures": state.reflect_failures,
-                "remaining_steps": state.remaining_steps,
-            },
-        )
+        return {
+            "answer": candidate_answer,
+            "finished": True,
+            "reflect_failures": state.reflect_failures,
+            "remaining_steps": state.remaining_steps,
+        }
 
     @staticmethod
     def _is_path_switch_answer(candidate_answer: str, question: str) -> bool:
@@ -493,7 +490,7 @@ class ReflectorMixin:
             reflector = DSPyReflector()
             is_sufficient, feedback = await reflector.call(question, candidate_answer, chunks_text)
             if is_sufficient:
-                return "", None, self._build_state_update(state, {"answer": candidate_answer, "finished": True})
+                return "", None, {"answer": candidate_answer, "finished": True}
             return f"INSUFFICIENT: {feedback}", None, None
 
         # 傳統方式：用 LLM 自身做驗證，將問題、答案、參考資料丟給 LLM 判斷

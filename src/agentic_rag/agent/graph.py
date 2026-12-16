@@ -17,7 +17,8 @@ from agentic_rag.agent.graph_spec import NODE_BYPASS, GraphSpec, apply_tool_poli
 from agentic_rag.agent.executor import ExecutorMixin
 from agentic_rag.agent.planner import PlannerMixin
 from agentic_rag.agent.reflector import ReflectorMixin
-from agentic_rag.agent.rewrite import looks_like_followup, rewrite_question
+from agentic_rag.agent.rewrite import rewrite_question
+from agentic_rag.agent.rewrite_checks import looks_like_followup
 from agentic_rag.agent.tools import ToolRegistry, DecomposeOutput
 from agentic_rag.config import settings
 from agentic_rag.llm.client import LLMClient
@@ -175,20 +176,17 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             self._debug_log(name, {"skipped": True, "bypass": bypass}, {})
             if bypass == "plan_reset":
                 # planner 停用：清空計畫，讓 agent 直接用自己的推理走迴圈
-                return self._build_state_update(
-                    state,
-                    {
-                        "plan": [],
-                        "plan_index": 0,
-                        "step_results": [],
-                        "current_step_worked": False,
-                        "last_plan_hash": "",
-                    },
-                )
+                return {
+                    "plan": [],
+                    "plan_index": 0,
+                    "step_results": [],
+                    "current_step_worked": False,
+                    "last_plan_hash": "",
+                }
             if bypass == "accept_answer":
                 # reflect 停用：不做二次驗證，有答案就直接收
                 if state.answer and not state.finished:
-                    return self._build_state_update(state, {"finished": True, "awaiting_verification": False})
+                    return {"finished": True, "awaiting_verification": False}
             return {}
 
         return _skipped
@@ -271,22 +269,6 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         else:
             AgentGraph._checkpointer = MemorySaver()
         return AgentGraph._checkpointer
-
-    def _build_state_update(self, state: AgentState, updates: dict) -> dict:
-        """將節點回傳的 updates 合併成 LangGraph 可接受的 dict。
-
-        資料流：各節點（planner/agent/execute_tool/reflect）回傳部分欄位更新，
-        LangGraph 會將這些欄位 merge 回 AgentState。此方法負責：
-        1. 驗證更新欄位是否合法（避免 typo）。
-        2. 保留既有欄位（未更新的欄位維持原值）。
-        """
-        # 驗證更新欄位是否合法：直接從 AgentState 的欄位定義推導，避免手動維護 allow-list
-        allowed = set(AgentState.model_fields.keys())
-        unknown = set(updates) - allowed
-        if unknown:
-            self._debug_log("state_update", {}, {"unknown_fields": list(unknown)})
-        self._debug_log("state_update", {"fields": list(updates.keys())}, updates)
-        return updates
 
     def _format_history(self, messages: list[dict]) -> str:
         """Format a list of chat messages into a readable string for compaction.
@@ -450,24 +432,22 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 }
             ],
         }
-        return self._build_state_update(
-            state,
-            {
-                "messages": list(state.messages) + [assistant_msg],
-                "answer": best_effort,
-                "awaiting_verification": True,
-                "last_action": envelope,
-            },
-        )
+        return {
+            "messages": list(state.messages) + [assistant_msg],
+            "answer": best_effort,
+            "awaiting_verification": True,
+            "last_action": envelope,
+        }
 
     @staticmethod
-    def _append_queued_task(state: AgentState, messages: list[dict]) -> None:
-        """Pop the next queued task into the trajectory (``state.input_queue`` is left intact)."""
+    def _append_queued_task(state: AgentState, messages: list[dict]) -> list[str]:
+        """Pop the next queued task into the trajectory and update ``state.input_queue``."""
         updated_queue = list(state.input_queue)
         if updated_queue:
             next_task = updated_queue.pop(0)
             messages.append({"role": "user", "content": f"New task from queue: {next_task}"})
-            # state.input_queue = updated_queue
+        state.input_queue = updated_queue
+        return updated_queue
 
     def _agent_system_content(self, state: AgentState) -> str:
         """Build the system prompt for this turn (tool policy + web_search removal)."""
@@ -703,6 +683,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             result_text = result.text.strip()
             return {
                 "messages": messages + appended,
+                "input_queue": state.input_queue,
                 "answer": result_text,
                 "awaiting_verification": True,
                 "remaining_steps": state.remaining_steps - 1,
@@ -786,6 +767,34 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         if early_update is not None:
             return early_update
 
+        # 3-7. 準備本輪對話（queued task / system prompt / prefix / compact / dynamic context）
+        messages, system_hash, new_plan_hash = await self._prepare_agent_messages(state)
+
+        # 8. 依 spec 與 web_search 權限過濾工具定義
+        tools = self._build_tools(state)
+
+        # 9-12. 呼叫 LLM、正規化結果、組裝 appended
+        result, action, new_plan_index, new_step_results, new_step_worked, nudge, appended = await self._run_llm_and_advance(
+            state, messages, tools
+        )
+
+        # 13. 依「文字答案 vs tool call」組 state update（兩者都扣一步）
+        update = self._agent_turn_update(
+            state,
+            messages,
+            appended,
+            result,
+            action,
+            new_plan_index,
+            new_step_results,
+            new_step_worked,
+            system_hash,
+            new_plan_hash,
+        )
+        return update
+
+    async def _prepare_agent_messages(self, state: AgentState) -> tuple[list[dict], str, str]:
+        """Steps 3-7 of ``_call_agent``: build the message list for this turn."""
         # 3. 複製對話，並把 input_queue 最前面任務塞進 trajectory
         messages = list(state.messages)
         self._append_queued_task(state, messages)
@@ -803,9 +812,12 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         # 7. 追加本輪動態 context（search path / candidate files / progress / suffix）
         self._append_dynamic_context(state, messages)
 
-        # 8. 依 spec 與 web_search 權限過濾工具定義
-        tools = self._build_tools(state)
+        return messages, system_hash, new_plan_hash
 
+    async def _run_llm_and_advance(
+        self, state: AgentState, messages: list[dict], tools: list[dict]
+    ) -> tuple[Any, Any, int, list[str], bool, str | None, list[dict]]:
+        """Steps 9-12 of ``_call_agent``: call the LLM and normalise the result."""
         # 9. 呼叫 LLM（DSPy 或直接 generate；空回應有 retry/fallback）
         result = await self._generate_agent_result(messages, tools)
 
@@ -826,20 +838,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             },
         )
 
-        # 11. 依「文字答案 vs tool call」組 state update（兩者都扣一步）
-        update = self._agent_turn_update(
-            state,
-            messages,
-            appended,
-            result,
-            action,
-            new_plan_index,
-            new_step_results,
-            new_step_worked,
-            system_hash,
-            new_plan_hash,
-        )
-        return self._build_state_update(state, update)
+        return result, action, new_plan_index, new_step_results, new_step_worked, nudge, appended
 
     def _route(self, state: AgentState) -> str:
         """Route from the agent node to either tool execution or termination.
@@ -1135,25 +1134,22 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             await self.on_status("Combining sub-answers...")
         combined_answer = await self._combine_decomposed(decompose_result, state.question)
         self._debug_log("auto_decompose_combined", {}, {"combined_answer": combined_answer})
-        return self._build_state_update(
-            state,
-            {
-                "auto_decompose_count": state.auto_decompose_count + 1,
-                "messages": [
-                    {
-                        "role": "tool",
-                        "tool_call_id": "auto_decompose",
-                        "name": "decompose",
-                        "content": json.dumps(decompose_result.model_dump(), ensure_ascii=False),
-                    }
-                ],
-                "answer": combined_answer,
-                "awaiting_verification": True,
-                "plan_index": new_index,
-                "remaining_steps": state.remaining_steps - 1,
-                "retrieved_chunks": list(state.retrieved_chunks or []) + evidence_chunks,
-            },
-        )
+        return {
+            "auto_decompose_count": state.auto_decompose_count + 1,
+            "messages": [
+                {
+                    "role": "tool",
+                    "tool_call_id": "auto_decompose",
+                    "name": "decompose",
+                    "content": json.dumps(decompose_result.model_dump(), ensure_ascii=False),
+                }
+            ],
+            "answer": combined_answer,
+            "awaiting_verification": True,
+            "plan_index": new_index,
+            "remaining_steps": state.remaining_steps - 1,
+            "retrieved_chunks": list(state.retrieved_chunks or []) + evidence_chunks,
+        }
 
     async def _combine_decomposed(self, decompose_result: "DecomposeOutput", question: str) -> str:
         """Combine decomposed sub-answers into a final answer using structured output.
