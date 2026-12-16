@@ -1309,11 +1309,16 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         Returns:
             tuple: (new_plan_index, new_step_results, new_step_worked, nudge_or_None)
         """
+
+        # 初始化：保留 current_step_worked，若 action 帶了 tool 就設為 True；plan_index、step_results、nudge 預設不變。
         new_step_worked = state.current_step_worked or bool(action.get("tool"))
         new_plan_index = state.plan_index
         new_step_results = state.step_results
         nudge = None
 
+        #  不推進的早退情況：
+        # - stage == "answer" 或 "blocked" → 直接回傳，不推進（答案/阻塞階段由其他流程處理）。
+        # - action.done 為假、或沒有 plan、或 plan_index 已超出 plan 長度 → 直接回傳。
         stage = str(action.get("stage", "step")).lower()
         if stage == "answer" or stage == "blocked":
             return new_plan_index, new_step_results, new_step_worked, nudge
@@ -1321,10 +1326,19 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         if not (action.get("done") and state.plan and state.plan_index < len(state.plan)):
             return new_plan_index, new_step_results, new_step_worked, nudge
 
+        #   取得當前步驟與關鍵字：
+        # - step = state.plan[state.plan_index]
+        # - keyword = _expected_keyword(step)（從 plan 步驟中引號內的搜尋關鍵字，如 "James A. Garfield mother")
+        # - requires_tool = _step_requires_tool(step)（步驟文字含 search/read/list 等動詞 → 需要工具）
         step = state.plan[state.plan_index]
         keyword = self._expected_keyword(step)
         requires_tool = self._step_requires_tool(step)
 
+        # 防假完成檢查（requires_tool 且 keyword 都有時）：
+        # - 收集本回合 + 整段對話歷史中所有 tool_calls 的 arguments，拼成 arg_blob。
+        # - 用 _keyword_match_tokens(keyword) 取得顯著詞（長度≥4 且非停用詞），檢查任一 token 是否出現在 arg_blob。
+        # - 若沒有匹配 → 設定 nudge 提醒「你標記完成，但沒工具呼叫真正針對該關鍵字」，不推進 plan_index。
+        # - 這是為了防止弱模型跳步（例：只讀了 Harriet Lane 就標記 "Garfield's mother" 完成）
         if requires_tool and keyword:
             # 必須有「真正對應該步驟關鍵字」的工具呼叫，才推進；否則視為未完成的假完成。
             # 弱模型常把「搜尋」與「標記 done」拆在不同回合：本回合可能只說 done:true
@@ -1349,6 +1363,10 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
                 )
                 return new_plan_index, new_step_results, new_step_worked, nudge
 
+        # 真正推進（通過檢查或為純推理步驟）：
+        # - 取 action.rationale 作該步驟的完成摘要（截斷 200 字），寫入 step_results[plan_index]。
+        # - plan_index += 1（上限 len(plan)）。
+        # - new_step_worked = False（下步重新計數）。
         completed = ""
         rationale = action.get("rationale")
         if isinstance(rationale, str):
@@ -1482,14 +1500,18 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
 
         Returns (plan_done, remaining, missing_steps).
         """
+        # _compute_plan_done 是在 submit_answer 工具嘗試提交答案時，判斷「計畫是否已真正完成」 的守門函式，
+        # 回傳 (plan_done, remaining, missing_steps) 三元組，用來決定是否接受答案或阻止提交（要求補做步驟）
         plan_len = len(state.plan)
         remaining = state.plan[state.plan_index + 1 :] if state.plan else []
         still_needs_tools = any(self._step_requires_tool(s) for s in remaining)
         missing_steps = []
         for i, stp in enumerate(state.plan):
+            # 最後一步若是 submit 步驟（含 submit），跳過
             if i == plan_len - 1 and self._step_requires_tool(stp):
                 if "submit" in stp.lower():
                     continue
+            # 任何需要工具的步驟，若 step_results[i] 為空 → 視為缺漏
             if self._step_requires_tool(stp) and (
                 i >= len(state.step_results) or not (state.step_results[i] or "").strip()
             ):
