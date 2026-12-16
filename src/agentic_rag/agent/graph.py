@@ -268,6 +268,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         else:
             AgentGraph._checkpointer = MemorySaver()
         return AgentGraph._checkpointer
+
     def _format_history(self, messages: list[dict]) -> str:
         """Format a list of chat messages into a readable string for compaction.
 
@@ -438,13 +439,14 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         }
 
     @staticmethod
-    def _append_queued_task(state: AgentState, messages: list[dict]) -> None:
-        """Pop the next queued task into the trajectory (``state.input_queue`` is left intact)."""
+    def _append_queued_task(state: AgentState, messages: list[dict]) -> list[str]:
+        """Pop the next queued task into the trajectory and update ``state.input_queue``."""
         updated_queue = list(state.input_queue)
         if updated_queue:
             next_task = updated_queue.pop(0)
             messages.append({"role": "user", "content": f"New task from queue: {next_task}"})
-            # state.input_queue = updated_queue
+        state.input_queue = updated_queue
+        return updated_queue
 
     def _agent_system_content(self, state: AgentState) -> str:
         """Build the system prompt for this turn (tool policy + web_search removal)."""
@@ -680,6 +682,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             result_text = result.text.strip()
             return {
                 "messages": messages + appended,
+                "input_queue": state.input_queue,
                 "answer": result_text,
                 "awaiting_verification": True,
                 "remaining_steps": state.remaining_steps - 1,
@@ -1114,20 +1117,20 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         self._debug_log("auto_decompose_combined", {}, {"combined_answer": combined_answer})
         return {
             "auto_decompose_count": state.auto_decompose_count + 1,
-                "messages": [
-                    {
-                        "role": "tool",
-                        "tool_call_id": "auto_decompose",
-                        "name": "decompose",
-                        "content": json.dumps(decompose_result.model_dump(), ensure_ascii=False),
-                    }
-                ],
-                "answer": combined_answer,
-                "awaiting_verification": True,
-                "plan_index": new_index,
-                "remaining_steps": state.remaining_steps - 1,
-                "retrieved_chunks": list(state.retrieved_chunks or []) + evidence_chunks,
-            }
+            "messages": [
+                {
+                    "role": "tool",
+                    "tool_call_id": "auto_decompose",
+                    "name": "decompose",
+                    "content": json.dumps(decompose_result.model_dump(), ensure_ascii=False),
+                }
+            ],
+            "answer": combined_answer,
+            "awaiting_verification": True,
+            "plan_index": new_index,
+            "remaining_steps": state.remaining_steps - 1,
+            "retrieved_chunks": list(state.retrieved_chunks or []) + evidence_chunks,
+        }
 
     async def _combine_decomposed(self, decompose_result: "DecomposeOutput", question: str) -> str:
         """Combine decomposed sub-answers into a final answer using structured output.
