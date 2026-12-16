@@ -539,6 +539,36 @@ class ExecutorMixin:
     # endregion
     # region Per-call orchestration
 
+    async def _special_tool_step(
+        self, state: AgentState, tc: Any, ctx: _ToolExecContext, name: str, arguments: dict
+    ) -> tuple[str, dict, dict | None]:
+        """Handle tool-specific pre-invoke logic.
+
+        Returns ``(status, arguments, early_update)`` where status is one of
+        ``"skip"`` (a tool message was already appended; do not invoke),
+        ``"early"`` (an early state update must be returned), or
+        ``"continue"`` (proceed to invoke with the (possibly updated) arguments).
+        """
+        if name == "decompose":
+            done_output = self._decompose_completed_output(ctx.new_messages)
+            if done_output is not None:
+                ctx.new_messages.append(self._tool_message(tc, name, done_output))
+                return "skip", arguments, None
+            arguments = self._decompose_arguments(state, arguments)
+
+        if name == "submit_answer":
+            return "early", arguments, self._handle_submit_answer(state, arguments)
+
+        denial = self._web_search_denial(state, name, arguments)
+        if denial is not None:
+            ctx.new_messages.append(self._tool_message(tc, name, denial))
+            return "skip", arguments, None
+
+        if name == "set_base_path" and self._set_base_path_gate(state, tc, ctx, arguments):
+            return "skip", arguments, None
+
+        return "continue", arguments, None
+
     async def _run_tool_call(self, state: AgentState, tc: Any, ctx: _ToolExecContext) -> dict | None:
         """Run pre-checks, invoke one tool, and record its result.
 
@@ -574,25 +604,12 @@ class ExecutorMixin:
             ctx.new_messages.append(self._tool_message(tc, name, self._repeat_call_content(name)))
             return None
 
-        # 防呆：auto_decompose 已執行過，不讓 agent 再叫 decompose
-        if name == "decompose":
-            done_output = self._decompose_completed_output(ctx.new_messages)
-            if done_output is not None:
-                ctx.new_messages.append(self._tool_message(tc, name, done_output))
-                return None
-            arguments = self._decompose_arguments(state, arguments)
-
-        if name == "submit_answer":  # 提交答案（特殊處理，需反思驗證）
-            return self._handle_submit_answer(state, arguments)
-
-        denial = self._web_search_denial(state, name, arguments)
-        if denial is not None:
-            ctx.new_messages.append(self._tool_message(tc, name, denial))
+        # 工具專屬的前置處理（dispatch）：submit/decompose/web_search/set_base_path
+        status, arguments, early = await self._special_tool_step(state, tc, ctx, name, arguments)
+        if status == "skip":
             return None
-
-        # 硬性安全柵欄：切換路徑前必須有 ask_user 對該路徑明確同意
-        if name == "set_base_path" and self._set_base_path_gate(state, tc, ctx, arguments):
-            return None
+        if status == "early":
+            return early
 
         output = await self._invoke_tool(name, arguments, ctx, state.question)
         self._record_tool_result(tc, name, arguments, output, ctx)
