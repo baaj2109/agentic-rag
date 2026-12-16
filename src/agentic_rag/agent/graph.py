@@ -767,6 +767,34 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         if early_update is not None:
             return early_update
 
+        # 3-7. 準備本輪對話（queued task / system prompt / prefix / compact / dynamic context）
+        messages, system_hash, new_plan_hash = await self._prepare_agent_messages(state)
+
+        # 8. 依 spec 與 web_search 權限過濾工具定義
+        tools = self._build_tools(state)
+
+        # 9-12. 呼叫 LLM、正規化結果、組裝 appended
+        result, action, new_plan_index, new_step_results, new_step_worked, nudge, appended = await self._run_llm_and_advance(
+            state, messages, tools
+        )
+
+        # 13. 依「文字答案 vs tool call」組 state update（兩者都扣一步）
+        update = self._agent_turn_update(
+            state,
+            messages,
+            appended,
+            result,
+            action,
+            new_plan_index,
+            new_step_results,
+            new_step_worked,
+            system_hash,
+            new_plan_hash,
+        )
+        return update
+
+    async def _prepare_agent_messages(self, state: AgentState) -> tuple[list[dict], str, str]:
+        """Steps 3-7 of ``_call_agent``: build the message list for this turn."""
         # 3. 複製對話，並把 input_queue 最前面任務塞進 trajectory
         messages = list(state.messages)
         self._append_queued_task(state, messages)
@@ -784,9 +812,12 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
         # 7. 追加本輪動態 context（search path / candidate files / progress / suffix）
         self._append_dynamic_context(state, messages)
 
-        # 8. 依 spec 與 web_search 權限過濾工具定義
-        tools = self._build_tools(state)
+        return messages, system_hash, new_plan_hash
 
+    async def _run_llm_and_advance(
+        self, state: AgentState, messages: list[dict], tools: list[dict]
+    ) -> tuple[Any, Any, int, list[str], bool, str | None, list[dict]]:
+        """Steps 9-12 of ``_call_agent``: call the LLM and normalise the result."""
         # 9. 呼叫 LLM（DSPy 或直接 generate；空回應有 retry/fallback）
         result = await self._generate_agent_result(messages, tools)
 
@@ -807,20 +838,7 @@ class AgentGraph(PlannerMixin, ReflectorMixin, ExecutorMixin):
             },
         )
 
-        # 11. 依「文字答案 vs tool call」組 state update（兩者都扣一步）
-        update = self._agent_turn_update(
-            state,
-            messages,
-            appended,
-            result,
-            action,
-            new_plan_index,
-            new_step_results,
-            new_step_worked,
-            system_hash,
-            new_plan_hash,
-        )
-        return update
+        return result, action, new_plan_index, new_step_results, new_step_worked, nudge, appended
 
     def _route(self, state: AgentState) -> str:
         """Route from the agent node to either tool execution or termination.
