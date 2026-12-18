@@ -1,6 +1,13 @@
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Resolve .env relative to the project root so settings load regardless of the
+# current working directory (e.g. when invoking the CLI from another folder).
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_ENV_FILE = _PROJECT_ROOT / ".env"
+if not _ENV_FILE.is_file():
+    _ENV_FILE = Path(".env")
+
 
 class Settings(BaseSettings):
     """Application configuration loaded from .env file with Pydantic validation.
@@ -8,7 +15,7 @@ class Settings(BaseSettings):
     All fields can be overridden via environment variables or a .env file.
     """
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore", env_prefix="")
+    model_config = SettingsConfigDict(env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore", env_prefix="")
 
     # === LLM 設定 ===
     llm_provider: str = "opencode"  # openai / anthropic / ollama / openrouter / gemini / opencode

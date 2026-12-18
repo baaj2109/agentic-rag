@@ -23,7 +23,6 @@ rendered flow still tells the truth.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
@@ -141,23 +140,15 @@ class GraphSpec(BaseModel):  # 圖規格：控制哪些節點/工具啓用及各
         payload.pop("name", None)  # 移除 name 字段，稍後按需設置
         if name:
             payload["name"] = name  # 覆蓋名稱
-        # Round-trip through JSON so YAML/JSON values satisfy the validators
-        # (frozenset fields, comma-separated strings) exactly as if typed.
-        return cls.model_validate(
-            json.loads(json.dumps(payload, default=list))
-        )  # JSON 往返以滿足校驗器（frozenset/逗號字符串）
+        return cls.model_validate(payload)
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "GraphSpec":  # 從 YAML/JSON profile 文件加載規格
-        """Load a spec from a YAML or JSON profile file."""
+    def from_file(cls, path: str | Path) -> "GraphSpec":  # 從 YAML profile 文件加載規格
+        """Load a spec from a YAML profile file."""
         path = Path(path)  # 轉爲 Path 對象
-        text = path.read_text(encoding="utf-8")  # 讀取文件內容
-        if path.suffix in {".yaml", ".yml"}:  # YAML 分支
-            import yaml  # 延遲導入 yaml
+        import yaml
 
-            data = yaml.safe_load(text) or {}  # 解析 YAML，空文件視爲空字典
-        else:
-            data = json.loads(text)  # JSON 分支
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         if not isinstance(data, dict):  # 必須是映射類型
             raise ValueError(f"{path} must contain a mapping, got {type(data).__name__}")  # 類型錯誤提示
         return cls.from_dict(data, name=str(data.get("name") or path.stem))  # 構建規格，名稱取文件 stem
@@ -187,33 +178,34 @@ class GraphSpec(BaseModel):  # 圖規格：控制哪些節點/工具啓用及各
         profile = env.get("agent_profile")  # 先應用命名 profile（可被內聯設置追加）
         if profile:
             spec = spec.with_profile(profile)  # 疊加 profile 文件配置
+
+        overrides: dict[str, Any] = {}
         if env.get("agent_disabled_nodes"):
-            spec = spec.merged(disabled_nodes=env["agent_disabled_nodes"])  # 合併禁用節點
+            overrides["disabled_nodes"] = env["agent_disabled_nodes"]
         if env.get("agent_disabled_tools"):
-            spec = spec.merged(disabled_tools=env["agent_disabled_tools"])  # 合併禁用工具
+            overrides["disabled_tools"] = env["agent_disabled_tools"]
         rewrite = env.get("agent_rewrite_enabled")
         if rewrite not in (None, ""):
-            spec = spec.merged(rewrite_enabled=str(rewrite).strip().lower() not in {"0", "false", "no"})  # 解析布爾開關
+            overrides["rewrite_enabled"] = str(rewrite).strip().lower() not in {"0", "false", "no"}
         verify = env.get("agent_rewrite_verify")
         if verify not in (None, ""):
-            spec = spec.merged(rewrite_verify=str(verify).strip().lower())  # 設置校驗方式
+            overrides["rewrite_verify"] = str(verify).strip().lower()
         retries = env.get("agent_rewrite_verify_retries")
         if retries not in (None, ""):
-            spec = spec.merged(rewrite_verify_retries=int(retries))  # 設置重試次數
-        return spec
+            overrides["rewrite_verify_retries"] = int(retries)
+        return spec.merged(overrides) if overrides else spec
 
     def with_profile(self, name: str) -> "GraphSpec":  # 返回疊加了命名 profile 的副本
         """Return a copy of this spec overlaid with a named profile.
 
-        Profile files are looked up as ``profiles/<name>.yaml`` then
-        ``profiles/<name>.json``, relative to the repository root.
+        YAML profiles are looked up in the repository's or current working
+        directory's ``profiles/`` directory.
         """
-        for candidate in profile_candidates(name):  # 依次嘗試候選 profile 文件路徑
+        candidates = list(profile_candidates(name))
+        for candidate in candidates:  # 依次嘗試候選 profile 文件路徑
             if candidate.is_file():
                 return self.merged(GraphSpec.from_file(candidate))  # 找到文件則疊加並返回
-        raise FileNotFoundError(
-            f"profile {name!r} not found; looked for {', '.join(str(c) for c in profile_candidates(name))}"
-        )
+        raise FileNotFoundError(f"profile {name!r} not found; looked for {', '.join(str(c) for c in candidates)}")
 
     def merged(
         self, *others: "GraphSpec | dict[str, Any] | None", **kwargs: Any
@@ -267,11 +259,12 @@ class GraphSpec(BaseModel):  # 圖規格：控制哪些節點/工具啓用及各
 
 
 def profile_candidates(name: str) -> Iterable[Path]:  # 按優先級生成命名 profile 的搜索路徑
-    """Yield the search paths for a named profile, in priority order."""
-    stem = name.removesuffix(".yaml").removesuffix(".yml").removesuffix(".json")  # 去掉擴展名後綴
+    """Yield YAML profile paths in the repository and current directory."""
+    stem = name.removesuffix(".yaml")
     root = Path(__file__).resolve().parents[3]  # 倉庫根目錄（src/agentic_rag/agent -> parents[3]）
-    for base in (root / "profiles", Path.cwd() / "profiles", Path.cwd()):  # 依次在 profiles/ 與當前目錄查找
-        yield from (base / f"{stem}.yaml", base / f"{stem}.yml", base / f"{stem}.json")
+    bases = dict.fromkeys((root / "profiles", Path.cwd() / "profiles"))
+    for base in bases:
+        yield base / f"{stem}.yaml"
 
 
 def resolve_spec(spec: "GraphSpec | dict[str, Any] | None" = None) -> GraphSpec:  # 將任意輸入規範化爲 GraphSpec

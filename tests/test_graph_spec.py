@@ -95,10 +95,11 @@ def test_rewrite_verify_retries_are_bounded():
 
 
 def test_from_env_profile_then_inline_settings(tmp_path, monkeypatch):
-    profile = tmp_path / "myprof.yaml"
-    profile.write_text("name: myprof\ndisabled_tools: [web_search]\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "profiles").mkdir()
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    profile = profiles / "myprof.yaml"
+    profile.write_text("name: myprof\ndisabled_tools: [web_search]\n", encoding="utf-8")
 
     spec = GraphSpec.from_env(
         {

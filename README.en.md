@@ -47,14 +47,14 @@ User → [CLI / API / Web UI]
 
 ## Benchmark Results (TSV)
 
-Test dataset: [google/frames-benchmark](https://huggingface.co/datasets/google/frames-benchmark) (824 questions), exported as `~/Downloads/agent_question.tsv`; sample of 50 queries:
+Test dataset: [google/frames-benchmark](https://huggingface.co/datasets/google/frames-benchmark) (824 questions), exported as `~/Downloads/agent_question.tsv`;
 
 | Metric | Value |
 |--------|-------|
 | Model | OpenCode Go `mimo-v2.6-flash` |
-| Avg accuracy | 82.0% |
-| Avg latency | 289.9 s |
-| Avg iterations | 9.5 |
+| Avg accuracy | 77.4% |
+| Avg latency | 204.4 s |
+| Avg iterations | 11.6 |
 
 > Command: `uv run agentic-rag eval-tsv ~/Downloads/agent_question.tsv --limit 50`
 

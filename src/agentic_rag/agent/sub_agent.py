@@ -8,7 +8,6 @@ from agentic_rag.agent.graph_spec import GraphSpec, apply_tool_policy, resolve_s
 from agentic_rag.agent.tools.registry import ToolRegistry
 from agentic_rag.agent.tools.response import tool_text
 from agentic_rag.llm.client import LLMClient
-from agentic_rag.agent.sub_agent_runner import run_sub_agent
 from agentic_rag.utils import parse_json_loose
 
 # 思考型模型（qwen3.5 / gemma / gpt-oss 系）有時把 channel 標記或推理片段
@@ -118,7 +117,44 @@ class SubAgent:  # 單一子問題的迷你 agent
 
     async def run(self, question: str, max_steps: int = 10, known_facts: str = "") -> str:
         """Run a mini agent session to answer a single sub-question."""
-        return await run_sub_agent(self, question, max_steps, known_facts)
+        await self._status(f"Starting: {question[:80]}...")
+        messages: list[dict] = [
+            {"role": "system", "content": self._system_prompt},
+            {"role": "user", "content": self._user_content(question, known_facts)},
+        ]
+        self.evidence = []
+        api_errors = 0
+
+        for _ in range(max_steps):
+            result = await self.llm.generate(messages, tools=self._tool_defs)
+            content = (result.text or "").strip()
+            tool_calls = result.tool_calls
+
+            if content.startswith("[LLM API error"):
+                api_errors, abort = await self._api_error_step(content, api_errors, max_steps)
+                if abort is not None:
+                    return abort
+                messages.append(
+                    {"role": "user", "content": "The previous call failed. Try again with a valid tool call."}
+                )
+                continue
+
+            if tool_calls:
+                answer, rejected = await self._submit_answer_result(tool_calls)
+                if answer is not None:
+                    return answer
+                await self._run_tool_calls(result, tool_calls, rejected, messages)
+                continue
+
+            if content:
+                answer = await self._handle_text_only(result, content, messages)
+                if answer is not None:
+                    return answer
+                continue
+
+            messages.append({"role": "user", "content": "Call submit_answer with your answer."})
+
+        return self._fallback_answer(messages)
 
     # region SubAgent Helpers
     @staticmethod

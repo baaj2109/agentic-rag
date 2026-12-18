@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Any, Callable
+from typing import Any
 
 from agentic_rag.agent.tools import (
     calculator,
@@ -21,27 +21,6 @@ from agentic_rag.llm.client import EmbeddingClient
 from agentic_rag.storage.vector_store import NullVectorStore, VectorStore
 
 from agentic_rag.agent.tools.definitions import TOOL_DEFINITIONS
-
-
-# Module-level mapping of tool name -> implementation. Most are plain
-# functions; ``retrieve`` is a method that expects the registry instance as
-# its first argument (``self``).
-TOOL_IMPLS: dict[str, Callable] = {
-    "calculator": calculator.calculator,
-    "list_files": list_files.list_files,
-    "tree": tree.tree,
-    "set_base_path": set_base_path.set_base_path,
-    "get_base_path": get_base_path.get_base_path,
-    "ask_user": ask_user.ask_user,
-    "add_to_queue": add_to_queue.add_to_queue,
-    "read_file": read_file.read_file,
-    "read_table": read_table.read_table,
-    "web_search": web_search.web_search,
-    "retrieve": _retrieve.retrieve,
-    "file_search": _file_search.file_search,
-    "markitdown": markitdown.markitdown,
-    "decompose": decompose.decompose,
-}
 
 
 class ToolRegistry:
